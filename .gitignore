@@ -1,5 +1,16 @@
-# Build artifacts
-/target/
+# Python / uv / Cython
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.c
+*.so
+*.pyd
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
 
 # macOS
 .DS_Store
@@ -15,8 +26,11 @@ desktop.ini
 *.swo
 *~
 
-# Environment
+# Environment & local state
 .env
+.env.*
+.cesso/
+.worktrees/
 
 # Chess data (tablebases, opening books) — too large for git
 /data/*

@@ -1,0 +1,13 @@
+.git/
+.venv/
+.worktrees/
+.cesso/
+.env
+.env.*
+*.c
+*.so
+__pycache__/
+*.pyc
+build/
+data/openings/*.bin
+data/tablebases/
