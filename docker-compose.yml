@@ -1,0 +1,22 @@
+services:
+  cesso-lichess:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cesso-lichess-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      CESSO_PROFILE: ${CESSO_PROFILE:-default}
+      CESSO_THREADS: ${CESSO_THREADS:-1}
+      CESSO_HASH: ${CESSO_HASH:-128}
+      CESSO_MOVE_OVERHEAD: ${CESSO_MOVE_OVERHEAD:-100}
+      CESSO_CONCURRENCY: ${CESSO_CONCURRENCY:-1}
+      CESSO_MATCHMAKING: ${CESSO_MATCHMAKING:-false}
+      CESSO_MIN_RATING: ${CESSO_MIN_RATING:-2200}
+      CESSO_MAX_RATING: ${CESSO_MAX_RATING:-2600}
+      CESSO_RATING_DIFF: ${CESSO_RATING_DIFF:-none}
+    volumes:
+      - ./data/openings:/opt/cesso/data/openings:ro
+      - ./data/tablebases:/opt/cesso/data/tablebases:ro

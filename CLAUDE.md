@@ -1,215 +1,95 @@
-# Claude Agent Guidelines
+# Agent & Developer Guidelines (`cesso`)
 
 ## Project Overview
 
-A pure Rust UCI chess engine featuring bitboard move generation, PVS search with LMR/futility pruning, dual evaluation (hand-crafted + NNUE), Lazy SMP, and dynamic time management. The engine is called cesso (toilet in Italian, but it also sounds like chess).
+`cesso` is a fast, purely rule-based (zero neural networks) UCI chess engine written in Python + compiled Cython (`.pyx`/`.pxd`), paired with ephemeral Hetzner Cloud benchmarking tooling and Dockerized `lichess-bot` lifecycle control.
 
-## Version Bumping (mandatory)
+## Hard Constraints
 
-**Every commit MUST include a patch version bump.** No exceptions.
+1. **Zero neural networks:** Evaluation (`src/cesso/engine/evaluation.pyx`) MUST remain 100% hardcoded and rule-based. Never add NNUE, trained weights, PyTorch/ONNX/TensorFlow, or ML inference.
+2. **Python-ecosystem source only:** Never write handwritten `.c`, `.cpp`, `.h`, `.hpp`, or `.rs` source files, and never use `cdef extern from` inline C in Cython. Keep performance-critical engine loops in `.pyx`/`.pxd` compiled with `-O3`.
+3. **Never commit build or data artifacts:** `.c`, `.so`, `.venv/`, `.cesso/`, `.env`, `data/openings/*.bin`, and `data/tablebases/` are gitignored and must remain untracked.
+4. **Secrets hygiene:** Never commit `LICHESS_BOT_TOKEN` or SSH keys, and never read credentials from external checkouts (such as `/Users/nicolaslazaro/thirdparty/lichess-bot`).
 
-Before committing, follow this exact sequence:
+## Local Setup & Testing
 
-1. `./scripts/bump-version.sh patch` — modifies `Cargo.toml` version field
-2. Stage `Cargo.toml` alongside code changes
-3. Commit with a conventional commit message
-4. `git tag v$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')` — tag the commit
-
-**Rules:**
-
-- **Patch bumps**: Automatic with every commit. Claude MUST do this.
-- **Minor/major bumps**: Only when the user explicitly requests. Use `./scripts/bump-version.sh minor` or `./scripts/bump-version.sh major`.
-- **Never let tooling create its own commit or tag.** Fold version changes into the real commit.
-- **Always tag** after every commit.
-
-> **Note:** `cargo bump` does not support Cargo workspaces (it panics). Use `./scripts/bump-version.sh` instead — it edits `Cargo.toml` directly.
-
-### Quick Reference
-
-| Command | Effect |
-|---|---|
-| `./scripts/bump-version.sh patch` | `0.1.0` → `0.1.1` |
-| `./scripts/bump-version.sh minor` | `0.1.1` → `0.2.0` |
-| `./scripts/bump-version.sh major` | `0.2.0` → `1.0.0` |
-| `grep '^version' Cargo.toml` | Show current version |
-
-## Rust Coding Conventions
-
-### Logging: `tracing`, not `log`
-
-Use the `tracing` crate exclusively. Never use `println!` or the `log` crate for diagnostics.
-
-```rust
-use tracing::{info, debug, warn, error, instrument};
-
-#[instrument(skip(raster))]
-pub fn snap_pour_point(point: &Coord, raster: &FlowDir) -> Result<Coord> {
-    debug!(x = point.x, y = point.y, "snapping pour point");
-    // ...
-    info!(snapped_x = result.x, snapped_y = result.y, "pour point snapped");
-    Ok(result)
-}
+```bash
+uv sync --extra dev --no-build-isolation
+uv run --no-sync python setup.py build_ext --inplace
+uv run --no-sync pytest -v
+uv run --no-sync ruff check src tests
 ```
 
-- Use structured fields (`key = value`) over format strings.
-- Use `#[instrument]` on public functions. Use `skip` for large args.
-- Levels: `error` = broken, `warn` = degraded, `info` = milestones, `debug` = internals, `trace` = hot loops.
+After editing any `.pyx` or `.pxd` file, rebuild extensions before running tests or benchmarks:
 
-### Error Handling
-
-- **Library code** (`crates/`): Use `thiserror`. Every variant gets a doc comment explaining _when_ it fires. Use named fields, not tuples.
-- **Application code** (`src/`): Use `anyhow` with `.context()` for enriched backtraces.
-- **Never `.unwrap()` or `.expect()` in library code.** In `main.rs` / CLI glue, `.expect("reason")` is acceptable for truly unrecoverable situations.
-
-```rust
-/// Errors from pour-point snapping.
-#[derive(Debug, thiserror::Error)]
-pub enum SnapError {
-    /// Returned when no flow-accumulation cell exceeds the threshold
-    /// within the search radius.
-    #[error("no cell above threshold {threshold} within {radius} cells of ({x}, {y})")]
-    NoCellAboveThreshold {
-        /// Minimum accumulation value required.
-        threshold: f64,
-        /// Search radius in grid cells.
-        radius: usize,
-        /// X coordinate of the input point.
-        x: f64,
-        /// Y coordinate of the input point.
-        y: f64,
-    },
-}
+```bash
+uv run --no-sync python setup.py build_ext --inplace
 ```
 
-### Documentation — LLM-Agent-First, Intentional
+## Engine Benchmarks & CLI
 
-Documentation exists to help LLM agents (and humans) navigate the codebase. It is NOT decoration. Apply it proportionally to complexity.
+```bash
+# Single-threaded and multi-threaded fixed-depth NPS benchmark
+uv run --no-sync python -m cesso bench --depth 8 --threads 1 --profile default
 
-#### When to document
+# Perft verification
+uv run --no-sync python -m cesso perft --depth 5
 
-- **Simple module (<~150 lines, readable code)**: A one-line `//!` purpose comment at the top is enough. The code speaks for itself.
-- **Complex crate (multiple files, non-obvious interactions)**: Add a `README.md` at the crate root (`crates/foo/README.md`). This is the primary entry point for an agent exploring the crate.
-- **Domain-specific or algorithmic code**: Document the _why_ and the _domain context_ an agent wouldn't know from reading the code alone.
+# Run as UCI engine
+uv run --no-sync python -m cesso uci
 
-#### Crate-level README (for complex crates only)
-
-Place a `README.md` in the crate directory. Structure it for an agent that just landed in the crate and needs to orient fast:
-
-- **Purpose**: One paragraph — what problem does this crate solve.
-- **Architecture**: Mermaid diagram showing how the modules/files relate.
-- **Glossary**: Table of domain terms, abbreviations, or math symbols used in the code.
-- **Key types**: Which structs/enums are the main entry points.
-
-#### Function / type docs
-
-- First line: single imperative sentence (what it does).
-- Add detail only when the code isn't self-evident — algorithms, formulas, domain logic.
-- `# Errors` table for fallible public functions.
-- `# Panics` section if debug-asserts exist.
-- Use [`backtick links`] to cross-reference types.
-- **Skip doc comments on obvious helpers, private internals, and trivial getters.**
-
-#### Diagrams
-
-- **Use Mermaid, never ASCII art.** For architecture, data flow, state machines — always ` ```mermaid ` blocks.
-- Put diagrams in crate READMEs, not in inline doc comments (keeps `.rs` files lean).
-
-### Type Driven Development (strict)
-
-**Principle:** Encode domain invariants in the type system. Invalid states must be unrepresentable at compile time. Types are the first line of documentation and the first line of defense — they steer both humans and LLM agents toward correct code by making wrong code fail to compile.
-
-#### Parse, don't validate (hard rule)
-
-Raw input (strings, numbers from files/CLI/APIs) is converted into typed domain representations **at the system boundary**. Internal functions never accept raw primitives when a domain type exists.
-
-```rust
-// WRONG — raw primitive leaks into domain logic
-fn delineate(comid: u64, lat: f64, lon: f64) { ... }
-
-// RIGHT — parsed at the boundary, domain types from here on
-fn delineate(comid: Comid, pour_point: GeoCoord) -> Result<Watershed, DelineateError> { ... }
+# Launch isolated local browser viewer for cloud tournaments and live personality arena (port 8765)
+uv run --no-sync python -m cesso viewer --port 8765
 ```
 
-Parsing happens once, at the edge. Everything downstream receives types that are **valid by construction**.
+## Agent Playbook: Ephemeral Hetzner Cloud Benchmarking
 
-#### Newtype wrappers
+Heavy multi-game A/B and baseline matches run on ephemeral Hetzner Cloud VMs (`hcloud` context `pourpoint`, SSH key `nicolas-workstation`), **never** on the local laptop.
 
-Wrap values where confusion between semantically different quantities is plausible:
+- **Budget guardrail:** Total cumulative benchmark spend is capped at **$3.00** in `.cesso/budget_ledger.jsonl` (started-hour billing). Batch multiple experiments into one VM session rather than creating/destroying many short VMs.
+- **Book/TB isolation:** Cloud benchmarks automatically disable opening books and Syzygy tablebases and use `openings/benchmark_suite.epd`.
+- **Guaranteed teardown:** `cesso cloud bench` destroys benchmark VMs in a `try/finally` + signal-trapped block. Always verify `hcloud server list` afterward.
 
-- Coordinates (grid vs. geographic), IDs, thresholds, distances, indices
-- If two `f64` parameters could be accidentally swapped, they need distinct types
+```bash
+# Run batched NPS, A/B profile tournament, Stockfish Elo ladder, archived Rust v0.1.45 comparison, and Docker dry check
+uv run --no-sync python -m cesso cloud bench \
+  --profiles sharp asymmetric storm \
+  --ab-rounds 30 \
+  --sf-elos 1800 2000 2200 \
+  --sf-rounds 20 \
+  --rust-rounds 20
 
-Bare primitives are fine for truly unambiguous locals (loop counters, intermediate arithmetic).
+# Check cumulative cloud spend and active servers
+uv run --no-sync python -m cesso cloud budget
+uv run --no-sync python -m cesso cloud status
 
-```rust
-/// A geographic coordinate in EPSG:4326.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GeoCoord { pub lon: f64, pub lat: f64 }
-
-/// A cell position in raster grid space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GridCoord { pub col: usize, pub row: usize }
+# Emergency cleanup of lingering benchmark VMs
+uv run --no-sync python -m cesso cloud cleanup --role benchmark
 ```
 
-A function accepting `GeoCoord` cannot be called with a `GridCoord` — the compiler enforces it.
+## Agent Playbook: Lichess Launch, Matchmaking & Teardown
 
-#### Enums over booleans
+**Prerequisite:** `LICHESS_BOT_TOKEN` must be set in the environment or in a gitignored local `.env` file (`LICHESS_BOT_TOKEN=lip_...`). If missing, stop and ask the user to supply it.
 
-Never use `bool` to represent a domain state with two named possibilities. Use an enum.
+**Default online behavior:** When asked to *"launch the engine online and make it open to challenges"*, launch with incoming challenges enabled (humans & bots, rated & casual) and automated outgoing matchmaking **disabled** unless explicitly requested.
 
-```rust
-// WRONG
-fn trace(upstream: bool) { ... }
+```bash
+# 1. Download Polyglot opening books into gitignored data/openings/ (live play only)
+uv run --no-sync python -m cesso data download-books
 
-// RIGHT
-enum TraceDirection { Upstream, Downstream }
-fn trace(direction: TraceDirection) { ... }
+# 2. Launch locally in Docker (or --target hetzner for cloud hosting)
+uv run --no-sync python -m cesso lichess up --target local --profile default --threads 2 --hash 256
+# Or on an on-demand Hetzner VM:
+uv run --no-sync python -m cesso lichess up --target hetzner --profile default --threads 2 --hash 256
+
+# 3. Check live status and logs
+uv run --no-sync python -m cesso lichess status --target all
+uv run --no-sync python -m cesso lichess logs --target local --tail 80
+
+# 4. Toggle opt-in automated bot matchmaking (pondering enabled by default; 3+2 / 5+3 clocks; rating bounds 2200–2600 by default with optional CESSO_RATING_EXEMPT_USERS)
+uv run --no-sync python -m cesso lichess matchmaking --enable --target local --mode rated --min-rating 2200 --max-rating 2600
+uv run --no-sync python -m cesso lichess matchmaking --disable --target local
+
+# 5. Take the bot offline and destroy any Hetzner Lichess VM
+uv run --no-sync python -m cesso lichess down --target all
 ```
-
-This applies to struct fields, function parameters, and return values. A `bool` says nothing about intent; an enum is self-documenting.
-
-#### Typestate pattern (use when it matters)
-
-Use zero-size-type generics to enforce valid state transitions at compile time. Apply this to **pipelines, multi-step workflows, and resources with a lifecycle** — not to every struct.
-
-```rust
-struct Unfitted;
-struct Fitted;
-
-struct Pipeline<State = Unfitted> {
-    config: PipelineConfig,
-    _state: std::marker::PhantomData<State>,
-}
-
-impl Pipeline<Unfitted> {
-    fn fit(self, data: &TrainingData) -> Result<Pipeline<Fitted>> { ... }
-}
-
-impl Pipeline<Fitted> {
-    fn predict(&self, input: &InputData) -> Result<Prediction> { ... }
-}
-
-// Pipeline::new().predict() → compile error
-// Pipeline::new().fit(data)?.predict() → compiles
-```
-
-Good candidates for typestate: delineation pipeline stages, raster processing chains, anything where calling methods out of order is a logic bug.
-
-#### Summary of rules
-
-| Rule | Strictness |
-|---|---|
-| Parse, don't validate | **Hard rule** — no raw primitives past the boundary |
-| Newtype wrappers | Wrap where confusion is plausible; bare primitives OK for unambiguous locals |
-| Enums over booleans | **Always** — no `bool` for domain states |
-| Typestate pattern | Use for pipelines and lifecycles; don't force it everywhere |
-
-### Code Style
-
-- **Prefer iterators** over indexed loops. Use `.iter()`, `.map()`, `.filter()`, `.collect()`.
-- **Derive liberally**: `#[derive(Debug, Clone, PartialEq)]` on all public types unless there's a reason not to.
-- **Builder pattern** for config structs with more than 3 fields — chainable `with_*` methods returning `Self`.
-- **Struct field visibility**: Keep fields private, expose via methods. Public fields only for plain-data / config types.
-- **Math-friendly names are allowed** in algorithm code (e.g., `dx`, `dy`, `acc`, `phi`), but add a glossary in the module doc.
-- **No `use super::*`** — explicit imports only.
-- **Group imports**: std → external crates → crate-internal, separated by blank lines.
