@@ -436,7 +436,6 @@ cdef inline int _eval_node(
     int beta,
     int depth,
     bint pv_node,
-    bint compute_policy,
     BigEvalResult* out_big,
     bint* out_used_big,
 ) noexcept nogil:
@@ -577,7 +576,7 @@ cdef int _qsearch(SearchState* st, int alpha, int beta, int ply, int qply) noexc
     cdef BigEvalResult big_res
     cdef bint used_big = False
     if ply >= MAX_PLY - 1:
-        return _eval_node(st, ply, alpha, beta, 0, True, False, &big_res, &used_big)
+        return _eval_node(st, ply, alpha, beta, 0, True, &big_res, &used_big)
 
     cdef bint pv_node = (beta - alpha) > 1
     cdef int orig_alpha = alpha
@@ -602,7 +601,7 @@ cdef int _qsearch(SearchState* st, int alpha, int beta, int ply, int qply) noexc
     cdef int stand_pat = 0
     cdef int best_score = -INF_SCORE
     if not in_ck:
-        stand_pat = _eval_node(st, ply, alpha, beta, 0, pv_node, False, &big_res, &used_big)
+        stand_pat = _eval_node(st, ply, alpha, beta, 0, pv_node, &big_res, &used_big)
         if tt_hit and st.mind_mode == 0 and tt_score > -MATE_BOUND and tt_score < MATE_BOUND:
             if (
                 tt_bound == BOUND_EXACT
@@ -732,7 +731,7 @@ cdef int _negamax(
     cdef BigEvalResult big_res
     cdef bint used_big = False
     if ply >= MAX_PLY - 1:
-        return _eval_node(st, ply, alpha, beta, 0, True, False, &big_res, &used_big)
+        return _eval_node(st, ply, alpha, beta, 0, True, &big_res, &used_big)
 
     if depth <= 0:
         return _qsearch(st, alpha, beta, ply, 0)
@@ -769,7 +768,7 @@ cdef int _negamax(
 
     if not in_ck:
         uncorr_eval = _eval_node(
-            st, ply, alpha, beta, depth, pv_node or root_node, want_policy, &big_res, &used_big
+            st, ply, alpha, beta, depth, pv_node or root_node, &big_res, &used_big
         )
         if used_big:
             sigma_cliff = big_res.sigma_cliff

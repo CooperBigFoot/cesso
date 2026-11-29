@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     li_sub = p_li.add_subparsers(dest="lichess_cmd", required=True)
     p_lup = li_sub.add_parser("up", help="Launch Catfish + lichess-bot online")
     p_lup.add_argument("--target", choices=["local", "hetzner"], default="local")
-    p_lup.add_argument("--risk", default="disciplined_predator")
+    p_lup.add_argument("--risk", default="chaos_gambler")
     p_lup.add_argument("--threads", type=int, default=1)
     p_lup.add_argument("--hash", type=int, default=128)
     p_lup.add_argument("--move-overhead", type=int, default=100)

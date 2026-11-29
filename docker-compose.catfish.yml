@@ -12,7 +12,7 @@ services:
       CESSO_TEMPLATE_PATH: /opt/cesso/config/catfish-lichess-bot.yml.template
       CESSO_ENGINE_NAME: catfish-uci
       CESSO_INCLUDE_EVAL_PROFILE: "false"
-      CATFISH_RISK: ${CATFISH_RISK:-disciplined_predator}
+      CATFISH_RISK: ${CATFISH_RISK:-chaos_gambler}
       CESSO_THREADS: ${CESSO_THREADS:-1}
       CESSO_HASH: ${CESSO_HASH:-128}
       CESSO_MOVE_OVERHEAD: ${CESSO_MOVE_OVERHEAD:-100}

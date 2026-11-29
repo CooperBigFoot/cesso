@@ -9,7 +9,7 @@
 Catfish is implemented as a strictly separated neural engine module under [`src/catfish/`](../../src/catfish/) compiled in `nogil` Cython (`-O3`), leaving Vanguard's rule-based evaluation ([`src/cesso/engine/evaluation.pyx`](../../src/cesso/engine/evaluation.pyx) and [`src/cesso/engine/profiles.py`](../../src/cesso/engine/profiles.py)) completely untouched (`0` diff lines against `origin/main`). Offline PyTorch/CUDA training is isolated under [`training/catfish_train/`](../../training/catfish_train/), leaving root [`pyproject.toml`](../../pyproject.toml) free of ML dependencies.
 
 ### Network Specification (`CFSH` v1)
-- **Small Net (lazy cutoff & quiescence):** `768 -> 64x2 -> SCReLU -> 8-bucket scalar` (`QA=64`, `Q_SMALL_OUT=64`)
+- **Small Net (lazy cutoff & quiescence):** `768 -> 64x2 -> SCReLU -> 8-bucket scalar` (`QA=255`, `Q_SKIP=512`, `Q_SQ_SCALE=130050.0`)
 - **Big Net (factorized `HalfKA_hm` + Finny accumulator refresh):**
   - Training parameterization splits weights into shared king-invariant `base_ft` (`768 -> 256`) plus zero-initialized residual `ft` (`8 x 768 -> 256`), exported losslessly into `CFSH` v1 by summing `base_ft.repeat(8, 1) + ft` (`6144 x 256` `int16_t` weights).
   - `256x2 -> SCReLU -> L1(32, int8_t) -> 8 output material buckets`:
@@ -113,8 +113,8 @@ Opponents without `UCI_LimitStrength` (**Berserk 20261114** and **Alexandria-9.1
 | Preset (`risk_level`) | vs `Stockfish 2800` (100g) | vs `berserk-8k` (100g) | Combined 200g Score | Draw Rate |
 | :--- | ---: | ---: | ---: | ---: |
 | `objective` (`0`, `UseRiskInversion=false`) | **`69.5%`** (`57-18-25`, +143.1) | `43.0%` (`29-43-28`, -49.0) | `56.25%` (`86-61-53`) | `26.5%` |
-| `disciplined_predator` (`55`) | `61.5%` (`49-26-25`, +81.4) | `43.0%` (`30-44-26`, -49.0) | `52.25%` (`79-70-51`) | `25.5%` |
-| **`chaos_gambler` (`90`)** | `66.0%` (`55-23-22`, +115.2) | **`47.0%`** (`32-38-30`, -20.9) | **`56.50%` (`87-61-52`)** | **`26.0%`** |
+| `disciplined_predator` (`35`) | `61.5%` (`49-26-25`, +81.4) | `43.0%` (`30-44-26`, -49.0) | `52.25%` (`79-70-51`) | `25.5%` |
+| **`chaos_gambler` (`75`)** | `66.0%` (`55-23-22`, +115.2) | **`47.0%`** (`32-38-30`, -20.9) | **`56.50%` (`87-61-52`)** | **`26.0%`** |
 
 On the final `Gen 2` model, **`chaos_gambler`** posted the highest combined score (**`56.50%`**, `87-61-52`) and led specifically against **Berserk 2026** (`47.0%` vs `43.0%`). Therefore `CatfishRisk=chaos_gambler` is locked as the default in [`src/catfish/uci.py`](../../src/catfish/uci.py), [`src/catfish/engine/search.pyx`](../../src/catfish/engine/search.pyx), [`src/catfish/cli.py`](../../src/catfish/cli.py), and [`config/catfish-lichess-bot.yml.template`](../../config/catfish-lichess-bot.yml.template).
 
@@ -191,4 +191,4 @@ Illustrating the real downside of aggressive risk-seeking: in a sharp King's Gam
 
 - **Honest negative ablation results:** Both `UseQuietIntuition` (`-27.9` Elo untuned / `-13.9` Elo tuned) and blitz `UseTwoMind` (`-67.7` Elo vs `UseTwoMind=false` at `8+0.08`) hurt blitz performance when enabled unconditionally; they are disabled by default while keeping UCI toggles for research.
 - **CPU NPS ceiling & eval calibration:** Cython `-O3` auto-vectorization yields `1.15M` NPS (1t) / `7.14M` NPS (8t) on EPYC AVX-512 vs `~2.5M` (1t) for classical HCE `vanguard-v2`, so Catfish relies on `SmallNet` lazy cutoffs and `sigma_cliff` selectivity; held-out `Gen 0 v4` quiet MAE sits at `165.2 cp` (`18/130` >300 cp outliers). Larger relabeled real-game datasets (e.g., 20M–50M dual-depth Stockfish positions) or QAT/epoch-level Cython-parity checkpointing could push `Stockfish 3000` (`37.0%` -> `50%+`) and `vanguard-v2` dominance even higher.
-- **Live Lichess deployment:** Ready via [`Dockerfile.catfish`](../../Dockerfile.catfish), [`docker-compose.catfish.yml`](../../docker-compose.catfish.yml), and [`config/catfish-lichess-bot.yml.template`](../../config/catfish-lichess-bot.yml.template) with isolated `cess-catfish-bot` container naming. All `nik` assets remain offline inside `6.6 GB` under `/data2/catfish/` with zero live Lichess processes.
+- **Live Lichess deployment:** Ready via [`Dockerfile.catfish`](../../Dockerfile.catfish), [`docker-compose.catfish.yml`](../../docker-compose.catfish.yml), and [`config/catfish-lichess-bot.yml.template`](../../config/catfish-lichess-bot.yml.template) with isolated `catfish-lichess-bot` container naming. All `nik` assets remain offline inside `6.6 GB` under `/data2/catfish/` with zero live Lichess processes.

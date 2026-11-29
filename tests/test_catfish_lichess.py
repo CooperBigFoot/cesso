@@ -73,6 +73,8 @@ def test_catfish_cli_lichess_namespace_and_docker_files(monkeypatch) -> None:
         return {"ok": True}
 
     monkeypatch.setattr(controller, "lichess_up", fake_up)
+    assert cli.main(["lichess", "up", "--target", "local"]) == 0
+    assert captured[-1]["profile"] == "chaos_gambler"
     assert cli.main(["lichess", "up", "--target", "local", "--risk", "disciplined_predator"]) == 0
     assert captured[-1]["token_env_var"] == "CATFISH_LICHESS_BOT_TOKEN"
     assert captured[-1]["container_name"] == "catfish-lichess-bot"

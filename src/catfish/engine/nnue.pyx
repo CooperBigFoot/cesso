@@ -772,6 +772,7 @@ cdef class NnueNetwork:
         cdef NnueState inc_st
         cdef NnueState full_st
         cdef uint32_t legal[256]
+        cdef uint32_t hist_moves[256]
         cdef int ply = 0
         cdef int n, i, inc_small, full_small
         cdef BigEvalResult inc_big, full_big
@@ -786,6 +787,7 @@ cdef class NnueNetwork:
                 if uci == "0000":
                     nnue_record_null(&inc_st, ply)
                     make_null_move(&pos)
+                    hist_moves[ply] = 0
                     ply += 1
                 else:
                     n = generate_legal_moves(&pos, legal)
@@ -799,6 +801,7 @@ cdef class NnueNetwork:
                     nnue_record_move(&inc_st, pos.side, chosen, ply)
                     if not make_move(&pos, chosen):
                         raise ValueError(f"Failed make_move for '{uci}'")
+                    hist_moves[ply] = chosen
                     ply += 1
 
                 inc_small = nnue_eval_small(&inc_st, &self.weights, &pos, ply)
@@ -824,6 +827,21 @@ cdef class NnueNetwork:
                         return False
 
             # Also verify unmake_null / unmake_move doesn't corrupt ancestor accumulators
+            while ply > 0:
+                ply -= 1
+                if hist_moves[ply] == 0:
+                    unmake_null_move(&pos)
+                else:
+                    unmake_move(&pos, hist_moves[ply])
+                inc_small = nnue_eval_small(&inc_st, &self.weights, &pos, ply)
+                nnue_eval_big(&inc_st, &self.weights, &pos, ply, True, True, &inc_big)
+
+                nnue_state_reset(&full_st)
+                nnue_refresh_root(&full_st, &self.weights, &pos)
+                full_small = nnue_eval_small(&full_st, &self.weights, &pos, 0)
+                nnue_eval_big(&full_st, &self.weights, &pos, 0, True, True, &full_big)
+                if inc_small != full_small or inc_big.v_true != full_big.v_true:
+                    return False
             return True
         finally:
             nnue_state_free(&inc_st)

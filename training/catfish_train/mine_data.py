@@ -10,6 +10,7 @@ import math
 import multiprocessing as mp
 import random
 import re
+import shlex
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -68,7 +69,7 @@ def mine_eval_stream(
     seen = 0
     kept = 0
 
-    cmd = f"curl -sL {url} | zstd -dc"
+    cmd = f"curl -sL {shlex.quote(url)} | zstd -dc"
     proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.PIPE, text=True, bufsize=1024 * 1024)
     assert proc.stdout is not None
 
@@ -187,7 +188,7 @@ def mine_puzzles(
     url: str = PUZZLE_URL,
 ) -> dict[str, int]:
     """Stream lichess_db_puzzle.csv.zst and extract sharp tactical middlegame positions."""
-    cmd = f"curl -sL {url} | zstd -dc"
+    cmd = f"curl -sL {shlex.quote(url)} | zstd -dc"
     proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.PIPE, text=True, bufsize=1024 * 1024)
     assert proc.stdout is not None
 
@@ -314,7 +315,7 @@ def mine_blitz_blunders(
 ) -> dict[str, int]:
     """Stream a Lichess standard PGN.zst and mine 2300-2750 blitz middlegame blunder positions."""
     url = pgn_url or _latest_standard_pgn_url()
-    cmd = f"curl -sL {url} | zstd -dc"
+    cmd = f"curl -sL {shlex.quote(url)} | zstd -dc"
     proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.PIPE, text=True, bufsize=1024 * 1024)
     assert proc.stdout is not None
 
@@ -456,7 +457,7 @@ def mine_pgn_quiet_eval(
 ) -> dict[str, object]:
     """Stream Lichess annotated PGN games and shard independent quiet positions with uniform 2026 SF evals."""
     url = pgn_url or _latest_standard_pgn_url()
-    cmd = f"curl -sL {url} | zstd -dc"
+    cmd = f"curl -sL {shlex.quote(url)} | zstd -dc"
     proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.PIPE, text=True, bufsize=1024 * 1024)
     assert proc.stdout is not None
 
