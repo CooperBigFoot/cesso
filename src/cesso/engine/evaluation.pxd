@@ -12,6 +12,11 @@ cdef struct EvalParams:
     int space_squeeze
     int castling_disruption
     int contempt
+    int modern_search
+    int correction_history
+    int adaptive_time
+    int trap_margin
+    int anti_simplify
 
 cdef struct PawnEntry:
     uint64_t key

@@ -1,4 +1,4 @@
-from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t, int64_t
+from libc.stdint cimport int16_t, uint8_t, uint16_t, uint32_t, uint64_t, int64_t
 from cesso.engine.position cimport Position, MAX_PLY
 from cesso.engine.evaluation cimport EvalParams, PawnTable
 
@@ -43,8 +43,16 @@ cdef struct SearchState:
     int history[2][64][64]
     uint32_t countermoves[6][64]
     int conthist[6][64][6][64]
+    int conthist2[6][64][6][64]
+    int16_t pawn_corr[2][16384]
+    int16_t np_corr[2][2][16384]
     int static_eval[256]
     uint32_t prev_move[256]
     int prev_piece[256]
+    uint32_t excluded_move[256]
+    int caphist[6][64][6]
+    uint32_t second_best_move
+    int second_best_score
+    uint64_t root_best_nodes
     int thread_id
     bint timed_out

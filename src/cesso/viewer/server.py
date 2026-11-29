@@ -141,7 +141,7 @@ class ViewerServer:
                 if parsed.path == "/api/live/start":
                     try:
                         snap = server_ref.arena.start(
-                            p1_profile=str(body.get("white_profile", "vanguard")),
+                            p1_profile=str(body.get("white_profile", "vanguard-v2")),
                             p2_profile=str(body.get("black_profile", "classic")),
                             base_seconds=float(body.get("base_seconds", 10.0)),
                             inc_seconds=float(body.get("inc_seconds", 0.1)),

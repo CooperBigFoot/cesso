@@ -8,7 +8,7 @@ A fast, purely rule-based (zero neural networks) UCI chess engine written in Pyt
 
 - **Bitboard core (`src/cesso/engine/attacks.pyx`, `position.pyx`):** Plain magic bitboards, leaper/between tables, De Bruijn `lsb64`, incremental Zobrist + pawn hashes, zero-allocation `make_move`/`unmake_move`, and `nogil` legal move generation.
 - **Purely hardcoded evaluation (`src/cesso/engine/evaluation.pyx`, `profiles.py`):** Tapered middlegame/endgame PeSTO material & PSTs, cached Pawn Hash Table (passed/isolated/doubled/backward/connected pawns), safe piece mobility, outposts, rook/7th-rank terms, king-ring attack danger, plus parameterized anti-NNUE personality terms (`king_hunt`, `imbalance_chaos`, `complexity`, `space_squeeze`, `castling_disruption`, phase-scaled `contempt`).
-- **Search (`src/cesso/engine/search.pyx`):** `nogil` PVS negamax with iterative deepening, aspiration windows, lockless XOR-verified Transposition Table, Static Exchange Evaluation (SEE), killers/countermove/butterfly+continuation history, NMP, RFP, razoring, futility pruning, LMP, LMR, IIR, phase-aware time management, full UCI pondering (`go ponder` / `ponderhit`), and Lazy SMP (`Threads`).
+- **Search (`src/cesso/engine/search.pyx`):** `nogil` PVS negamax with iterative deepening, aspiration windows, lockless XOR-verified Transposition Table, Static Exchange Evaluation (SEE), killers/countermove/butterfly+continuation+capture history, pawn + non-pawn static-eval correction history, ProbCut, singular extensions, exact discovered-check pruning guards, NMP, RFP, razoring, futility pruning, LMP, LMR, IIR, phase/stability-adaptive time management, verified middlegame practical trap/anti-simplification root selection (`vanguard-v2`), full UCI pondering (`go ponder` / `ponderhit`), and Lazy SMP (`Threads`).
 - **UCI, CLI & Viewer (`src/cesso/uci.py`, `src/cesso/cli.py`, `src/cesso/viewer/`):** Standard UCI engine (`cesso-uci` / `cesso uci`) with optional root Syzygy probing (`src/cesso/engine/syzygy.py`), `data`, `cloud`, and `lichess` operational subcommands, plus an isolated live browser viewer (`cesso viewer`) for cloud benchmark runs and local personality matches.
 
 ### UCI Options
@@ -18,7 +18,7 @@ A fast, purely rule-based (zero neural networks) UCI chess engine written in Pyt
 | `Hash` | spin | `32` | `1..4096` | Transposition table size in MB |
 | `Threads` | spin | `1` | `1..64` | Search threads (Lazy SMP) |
 | `Move Overhead` | spin | `50` | `0..5000` | Clock safety buffer in ms |
-| `EvalProfile` | combo | `default` | `classic`, `sharp`, `asymmetric`, `storm`, `vanguard`, `default` | Hardcoded evaluation personality |
+| `EvalProfile` | combo | `default` | `classic`, `sharp`, `asymmetric`, `storm`, `vanguard`, `vanguard-v2`, `default` (`vanguard-v2`) | Hardcoded evaluation and search personality |
 | `Contempt` | spin | `0` | `-200..200` | Draw avoidance contempt in cp (phase-scaled) |
 | `Ponder` | check | `true` | `true` / `false` | Advertise UCI pondering capability (`bestmove ... ponder ...`) |
 | `SyzygyPath` | string | `<empty>` | directory path | Optional local 3–5 piece Syzygy root tables |

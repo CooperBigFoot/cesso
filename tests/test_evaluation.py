@@ -1,6 +1,8 @@
 import chess
 import pytest
 
+from cesso.engine.profiles import PROFILES
+
 SYMMETRY_FENS = [
     chess.STARTING_FEN,
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
@@ -11,7 +13,7 @@ SYMMETRY_FENS = [
 ]
 
 
-@pytest.mark.parametrize("profile", ["classic", "sharp", "asymmetric", "storm", "vanguard"])
+@pytest.mark.parametrize("profile", sorted(PROFILES))
 @pytest.mark.parametrize("fen", SYMMETRY_FENS)
 def test_eval_color_flip_symmetry(profile: str, fen: str) -> None:
     from cesso.engine.evaluation import eval_fen
@@ -48,10 +50,14 @@ def test_unorthodox_profiles_differentiate_and_respect_material() -> None:
     s_classic = eval_fen(opp_castle, profile="classic")
     s_storm = eval_fen(opp_castle, profile="storm")
     s_sharp = eval_fen(opp_castle, profile="sharp")
+    s_v2 = eval_fen(opp_castle, profile="vanguard-v2")
     assert s_storm != s_classic
     assert s_sharp != s_classic
+    assert s_v2 == eval_fen(opp_castle, profile="vanguard")
 
-    # Down a full queen must still evaluate overwhelmingly negative in all profiles
+    # Down a full queen or rook must still evaluate overwhelmingly negative in all official profiles
     down_queen = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
-    for prof in ("classic", "sharp", "asymmetric", "storm"):
+    down_rook = "4k3/8/8/8/8/8/8/r3K3 w - - 0 1"
+    for prof in ("classic", "sharp", "asymmetric", "storm", "vanguard", "vanguard-v2", "default"):
         assert eval_fen(down_queen, profile=prof) < -700
+        assert eval_fen(down_rook, profile=prof) < -400

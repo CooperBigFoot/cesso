@@ -1,11 +1,11 @@
-"""Hardcoded evaluation personality profiles for cesso."""
+"""Hardcoded evaluation and search personality profiles for cesso."""
 
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
 class EvalProfile:
-    """Weights (0..200, 100 = nominal) for unorthodox rule-based evaluation terms."""
+    """Weights (0..200, 100 = nominal) and flags for rule-based evaluation and search."""
 
     name: str
     description: str
@@ -15,6 +15,11 @@ class EvalProfile:
     space_squeeze: int = 0
     castling_disruption: int = 0
     contempt: int = 0
+    modern_search: int = 0
+    correction_history: int = 0
+    adaptive_time: int = 0
+    trap_margin: int = 0
+    anti_simplify: int = 0
 
 
 PROFILES: dict[str, EvalProfile] = {
@@ -60,7 +65,7 @@ PROFILES: dict[str, EvalProfile] = {
     ),
     "vanguard": EvalProfile(
         name="vanguard",
-        description="Tuned storm-derived anti-NNUE profile amplifying king hunt, castling disruption, and space",
+        description="Original tuned storm-derived anti-NNUE profile retained as comparison baseline",
         king_hunt=160,
         imbalance_chaos=35,
         complexity=100,
@@ -68,10 +73,28 @@ PROFILES: dict[str, EvalProfile] = {
         castling_disruption=150,
         contempt=25,
     ),
+    "vanguard-v2": EvalProfile(
+        name="vanguard-v2",
+        description=(
+            "Vanguard v2 combining modern classical search, multi-table correction history, "
+            "adaptive time management, and verified middlegame trap/anti-simplification root selection"
+        ),
+        king_hunt=160,
+        imbalance_chaos=35,
+        complexity=100,
+        space_squeeze=100,
+        castling_disruption=150,
+        contempt=25,
+        modern_search=1,
+        correction_history=1,
+        adaptive_time=1,
+        trap_margin=18,
+        anti_simplify=10,
+    ),
 }
 
-# Set default to tuned vanguard profile pending Session 2 verification.
-PROFILES["default"] = PROFILES["vanguard"]
+# Set default to vanguard-v2 profile.
+PROFILES["default"] = PROFILES["vanguard-v2"]
 
 
 def get_profile(name: str) -> EvalProfile:

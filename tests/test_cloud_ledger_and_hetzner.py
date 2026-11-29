@@ -98,3 +98,47 @@ def test_hetzner_dynamic_fallback_and_guaranteed_teardown(monkeypatch, tmp_path)
 
     assert deleted == ["cesso-bench-test"]
     assert ledger.summary()["benchmark_sessions"] == 1
+
+
+def test_git_ref_tarball_pgn_identity_and_matched_engine_opts(tmp_path) -> None:
+    from cesso.cloud.benchmark import (
+        REPO_ROOT,
+        _create_git_ref_tarball,
+        _format_cesso_engine_opts,
+        _format_stockfish_engine_opts,
+        verify_pgn_identities,
+    )
+
+    tar_path = tmp_path / "head.tar.gz"
+    sha = _create_git_ref_tarball(REPO_ROOT, "HEAD", tar_path)
+    assert len(sha) == 40
+    assert tar_path.exists() and tar_path.stat().st_size > 0
+
+    c_opts = _format_cesso_engine_opts(
+        "/root/tools/cesso-uci.sh", "cesso-vanguard-v2", "vanguard-v2", hash_mb=32, threads=1
+    )
+    assert "name=cesso-vanguard-v2" in c_opts
+    assert "option.Hash=32" in c_opts
+    assert "option.Threads=1" in c_opts
+    assert "option.EvalProfile=vanguard-v2" in c_opts
+
+    sf_opts = _format_stockfish_engine_opts("/usr/games/stockfish", 2800, hash_mb=32, threads=1)
+    assert "name=sf-2800" in sf_opts
+    assert "option.Hash=32" in sf_opts
+    assert "option.Threads=1" in sf_opts
+    assert "option.UCI_LimitStrength=true" in sf_opts
+    assert "option.UCI_Elo=2800" in sf_opts
+
+    sample_pgn = (
+        '[White "cesso-vanguard-v2"]\n[Black "sf-2800"]\n\n1. e4 e5 *\n\n'
+        '[White "sf-2800"]\n[Black "cesso-vanguard-v2"]\n\n1. d4 d5 *\n'
+    )
+    chk = verify_pgn_identities(sample_pgn, {"cesso-vanguard-v2", "sf-2800"})
+    assert chk["ok"] is True
+    assert chk["games"] == 2
+    assert chk["white_counts"] == {"cesso-vanguard-v2": 1, "sf-2800": 1}
+    assert chk["black_counts"] == {"sf-2800": 1, "cesso-vanguard-v2": 1}
+
+    bad_pgn = '[White "cesso-other"]\n[Black "sf-2800"]\n\n1. e4 e5 *\n'
+    bad_chk = verify_pgn_identities(bad_pgn, {"cesso-vanguard-v2", "sf-2800"})
+    assert bad_chk["ok"] is False

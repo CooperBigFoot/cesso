@@ -45,9 +45,9 @@ class LiveArena:
     def _empty_state(self) -> dict[str, Any]:
         return {
             "running": False,
-            "white_profile": "vanguard",
+            "white_profile": "vanguard-v2",
             "black_profile": "classic",
-            "p1_profile": "vanguard",
+            "p1_profile": "vanguard-v2",
             "p2_profile": "classic",
             "base_seconds": 10.0,
             "inc_seconds": 0.1,
@@ -62,7 +62,7 @@ class LiveArena:
             "moves": [],
             "thinking": {
                 "side": "w",
-                "profile": "vanguard",
+                "profile": "vanguard-v2",
                 "depth": 0,
                 "seldepth": 0,
                 "nodes": 0,
@@ -100,7 +100,7 @@ class LiveArena:
     def start(
         self,
         *,
-        p1_profile: str = "vanguard",
+        p1_profile: str = "vanguard-v2",
         p2_profile: str = "classic",
         base_seconds: float = 10.0,
         inc_seconds: float = 0.1,
