@@ -18,7 +18,7 @@ class MissingTokenError(RuntimeError):
     """Raised when LICHESS_BOT_TOKEN is missing from environment and local .env."""
 
 
-def _parse_token_from_env_file(path: Path) -> str | None:
+def _parse_token_from_env_file(path: Path, env_var: str = "LICHESS_BOT_TOKEN") -> str | None:
     if not path.is_file():
         return None
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -26,7 +26,7 @@ def _parse_token_from_env_file(path: Path) -> str | None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, val = line.split("=", 1)
-        if key.strip() == "LICHESS_BOT_TOKEN":
+        if key.strip() == env_var:
             cleaned = val.strip().strip('"').strip("'")
             if cleaned:
                 return cleaned
@@ -51,9 +51,10 @@ def resolve_lichess_token(
     env_file: Path | str | None = DEFAULT_ENV_FILE,
     *,
     search_git_common_dir: bool = True,
+    env_var: str = "LICHESS_BOT_TOKEN",
 ) -> str:
-    """Resolve LICHESS_BOT_TOKEN strictly from process env, repo-local .env, or git root .env."""
-    env_val = os.environ.get("LICHESS_BOT_TOKEN", "").strip()
+    """Resolve a bot token strictly from process env, repo-local .env, or git root .env."""
+    env_val = os.environ.get(env_var, "").strip()
     if env_val:
         return env_val
 
@@ -66,13 +67,13 @@ def resolve_lichess_token(
             candidates.append(root / ".env")
 
     for cand in candidates:
-        tok = _parse_token_from_env_file(cand)
+        tok = _parse_token_from_env_file(cand, env_var=env_var)
         if tok:
             return tok
 
     raise MissingTokenError(
-        "LICHESS_BOT_TOKEN is not set. Export LICHESS_BOT_TOKEN or add "
-        "LICHESS_BOT_TOKEN=<your_bot_token> to a gitignored local .env file in this repository."
+        f"{env_var} is not set. Export {env_var} or add "
+        f"{env_var}=<your_bot_token> to a gitignored local .env file in this repository."
     )
 
 
@@ -93,11 +94,14 @@ def render_lichess_config(
     *,
     template_path: Path | str = DEFAULT_TEMPLATE_PATH,
     env_file: Path | str | None = DEFAULT_ENV_FILE,
+    token_env_var: str = "LICHESS_BOT_TOKEN",
     books_dir: Path | str = DEFAULT_BOOKS_DIR,
     syzygy_dir: Path | str | None = None,
     engine_dir: str = "/opt/cesso/.venv/bin",
     engine_name: str = "cesso-uci",
     profile: str = "default",
+    include_eval_profile: bool = True,
+    extra_uci_options: dict[str, object] | None = None,
     threads: int = 1,
     hash_mb: int = 128,
     move_overhead_ms: int = 100,
@@ -111,7 +115,7 @@ def render_lichess_config(
     challenge_timeout_min: int = 5,
 ) -> str:
     """Render a complete lichess-bot YAML configuration string."""
-    token = resolve_lichess_token(env_file=env_file)
+    token = resolve_lichess_token(env_file=env_file, env_var=token_env_var)
     raw = Path(template_path).read_text(encoding="utf-8")
     cfg = yaml.safe_load(raw)
 
@@ -122,7 +126,13 @@ def render_lichess_config(
     cfg["engine"]["uci_options"]["Threads"] = int(threads)
     cfg["engine"]["uci_options"]["Hash"] = int(hash_mb)
     cfg["engine"]["uci_options"]["Move Overhead"] = int(move_overhead_ms)
-    cfg["engine"]["uci_options"]["EvalProfile"] = profile
+    if include_eval_profile:
+        cfg["engine"]["uci_options"]["EvalProfile"] = profile
+    else:
+        cfg["engine"]["uci_options"].pop("EvalProfile", None)
+    if extra_uci_options:
+        for k, v in extra_uci_options.items():
+            cfg["engine"]["uci_options"][k] = v
 
     books = discover_polyglot_books(books_dir)
     if books:
@@ -163,12 +173,20 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     rating_diff = os.environ.get("CESSO_RATING_DIFF", "none").strip().lower()
+    extra_opts: dict[str, object] = {}
+    catfish_risk = os.environ.get("CATFISH_RISK", "").strip()
+    if catfish_risk:
+        extra_opts["CatfishRisk"] = catfish_risk
     text = render_lichess_config(
+        template_path=os.environ.get("CESSO_TEMPLATE_PATH", str(DEFAULT_TEMPLATE_PATH)),
+        token_env_var=os.environ.get("CESSO_TOKEN_ENV_VAR", "LICHESS_BOT_TOKEN"),
         books_dir=os.environ.get("CESSO_BOOKS_DIR", "/opt/cesso/data/openings"),
         syzygy_dir=os.environ.get("CESSO_SYZYGY_DIR", "/opt/cesso/data/tablebases/syzygy"),
         engine_dir=os.environ.get("CESSO_ENGINE_DIR", "/opt/cesso/.venv/bin"),
         engine_name=os.environ.get("CESSO_ENGINE_NAME", "cesso-uci"),
         profile=os.environ.get("CESSO_PROFILE", "default"),
+        include_eval_profile=os.environ.get("CESSO_INCLUDE_EVAL_PROFILE", "true").lower() in ("1", "true", "yes"),
+        extra_uci_options=extra_opts or None,
         threads=int(os.environ.get("CESSO_THREADS", "1")),
         hash_mb=int(os.environ.get("CESSO_HASH", "128")),
         move_overhead_ms=int(os.environ.get("CESSO_MOVE_OVERHEAD", "100")),

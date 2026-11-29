@@ -45,9 +45,18 @@ def _build_env_dict(
     min_rating: int,
     max_rating: int,
     rating_diff: int | None,
+    token_env_var: str = "LICHESS_BOT_TOKEN",
+    engine_name: str = "cesso-uci",
+    template_name: str = "lichess-bot.yml.template",
+    include_eval_profile: bool = True,
+    risk_env_var: str | None = None,
 ) -> dict[str, str]:
-    return {
-        "LICHESS_BOT_TOKEN": token,
+    env = {
+        token_env_var: token,
+        "CESSO_TOKEN_ENV_VAR": token_env_var,
+        "CESSO_ENGINE_NAME": engine_name,
+        "CESSO_TEMPLATE_PATH": f"/opt/cesso/config/{template_name}",
+        "CESSO_INCLUDE_EVAL_PROFILE": "true" if include_eval_profile else "false",
         "CESSO_PROFILE": profile,
         "CESSO_THREADS": str(threads),
         "CESSO_HASH": str(hash_mb),
@@ -60,6 +69,9 @@ def _build_env_dict(
         "CESSO_MAX_RATING": str(max_rating),
         "CESSO_RATING_DIFF": "none" if rating_diff is None else str(rating_diff),
     }
+    if risk_env_var:
+        env[risk_env_var] = profile
+    return env
 
 
 def lichess_up(
@@ -80,10 +92,21 @@ def lichess_up(
     download_missing_books: bool = True,
     preferred_type: str | None = None,
     preferred_location: str | None = None,
+    token_env_var: str = "LICHESS_BOT_TOKEN",
+    container_name: str = LOCAL_CONTAINER_NAME,
+    image_name: str = LOCAL_IMAGE_NAME,
+    dockerfile: str = "Dockerfile",
+    hetzner_role: str = "lichess",
+    engine_name: str = "cesso-uci",
+    template_name: str = "lichess-bot.yml.template",
+    include_eval_profile: bool = True,
+    risk_env_var: str | None = None,
+    runtime_env_name: str = "lichess.runtime.env",
+    state_file_name: str = "lichess_hetzner_state.json",
 ) -> dict[str, Any]:
-    """Launch cesso + lichess-bot either locally (Docker) or on an on-demand Hetzner VM."""
-    token = resolve_lichess_token(repo_root / ".env")
-    check_no_duplicate_session(token=token)
+    """Launch cesso/catfish + lichess-bot either locally (Docker) or on an on-demand Hetzner VM."""
+    token = resolve_lichess_token(repo_root / ".env", env_var=token_env_var)
+    check_no_duplicate_session(token=token, container_name=container_name, hetzner_role=hetzner_role)
 
     books_dir = repo_root / "data" / "openings"
     if download_missing_books and not list(books_dir.glob("*.bin")):
@@ -102,11 +125,16 @@ def lichess_up(
         min_rating=min_rating,
         max_rating=max_rating,
         rating_diff=rating_diff,
+        token_env_var=token_env_var,
+        engine_name=engine_name,
+        template_name=template_name,
+        include_eval_profile=include_eval_profile,
+        risk_env_var=risk_env_var,
     )
 
     if target == "local":
-        subprocess.run(["docker", "build", "-t", LOCAL_IMAGE_NAME, str(repo_root)], check=True)
-        runtime_env = repo_root / ".cesso" / "lichess.runtime.env"
+        subprocess.run(["docker", "build", "-f", dockerfile, "-t", image_name, str(repo_root)], check=True)
+        runtime_env = repo_root / ".cesso" / runtime_env_name
         runtime_env.parent.mkdir(parents=True, exist_ok=True)
         runtime_env.write_text("\n".join(f"{k}={v}" for k, v in env_map.items()) + "\n", encoding="utf-8")
         runtime_env.chmod(0o600)
@@ -121,7 +149,7 @@ def lichess_up(
                 "run",
                 "-d",
                 "--name",
-                LOCAL_CONTAINER_NAME,
+                container_name,
                 "--restart",
                 "unless-stopped",
                 "--env-file",
@@ -130,11 +158,11 @@ def lichess_up(
                 f"{books_dir}:/opt/cesso/data/openings:ro",
                 "-v",
                 f"{tb_dir}:/opt/cesso/data/tablebases:ro",
-                LOCAL_IMAGE_NAME,
+                image_name,
             ],
             check=True,
         )
-        return {"target": "local", "container": LOCAL_CONTAINER_NAME, "matchmaking": matchmaking, "profile": profile}
+        return {"target": "local", "container": container_name, "matchmaking": matchmaking, "profile": profile}
 
     if target == "hetzner":
         client = HetznerClient()
@@ -145,8 +173,8 @@ def lichess_up(
         )
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         spec = ServerSpec(
-            name=f"cesso-lichess-{run_id}",
-            role="lichess",
+            name=f"{hetzner_role}-{run_id}",
+            role=hetzner_role,
             candidates=[(t, loc) for t, loc, _, _ in candidates],
             labels={"run-id": run_id},
         )
@@ -175,30 +203,32 @@ def lichess_up(
                     "*.c",
                     "*.so",
                     "build",
+                    "training",
                 ],
             )
             env_text = "\n".join(f"{k}={v}" for k, v in env_map.items()) + "\n"
+            remote_env = f"/root/cesso/.{runtime_env_name}"
             ssh_run(
                 srv.ip,
-                "umask 077 && cat > /root/cesso/.lichess.runtime.env && chmod 600 /root/cesso/.lichess.runtime.env",
+                f"umask 077 && cat > {remote_env} && chmod 600 {remote_env}",
                 stdin_data=env_text,
             )
             ssh_run(
                 srv.ip,
-                "cd /root/cesso && "
-                "docker build -t cesso-lichess:latest . && "
-                f"docker rm -f {LOCAL_CONTAINER_NAME} >/dev/null 2>&1 || true && "
-                f"docker run -d --name {LOCAL_CONTAINER_NAME} --restart unless-stopped "
-                "--env-file /root/cesso/.lichess.runtime.env "
+                f"cd /root/cesso && "
+                f"docker build -f {shlex.quote(dockerfile)} -t {shlex.quote(image_name)} . && "
+                f"docker rm -f {shlex.quote(container_name)} >/dev/null 2>&1 || true && "
+                f"docker run -d --name {shlex.quote(container_name)} --restart unless-stopped "
+                f"--env-file {remote_env} "
                 "-v /root/cesso/data/openings:/opt/cesso/data/openings:ro "
                 "-v /root/cesso/data/tablebases:/opt/cesso/data/tablebases:ro "
-                "cesso-lichess:latest",
+                f"{shlex.quote(image_name)}",
             )
         except Exception:
             client.delete_server(srv.name)
             raise
 
-        state_file = repo_root / ".cesso" / "lichess_hetzner_state.json"
+        state_file = repo_root / ".cesso" / state_file_name
         state_file.parent.mkdir(parents=True, exist_ok=True)
         state_file.write_text(
             json.dumps(
@@ -227,14 +257,19 @@ def lichess_up(
     raise ValueError(f"Unknown target '{target}' (expected 'local' or 'hetzner')")
 
 
-def lichess_status(target: str = "all") -> dict[str, Any]:
+def lichess_status(
+    target: str = "all",
+    *,
+    container_name: str | None = None,
+    hetzner_role: str = "lichess",
+) -> dict[str, Any]:
     """Report running local containers/processes and Hetzner Lichess VMs."""
     out: dict[str, Any] = {}
     if target in ("all", "local"):
         out["local_processes"] = probe_local_lichess_processes()
-        out["local_containers"] = probe_local_docker_containers()
+        out["local_containers"] = probe_local_docker_containers(container_name)
     if target in ("all", "hetzner"):
-        vms = probe_hetzner_lichess_vms()
+        vms = probe_hetzner_lichess_vms(role=hetzner_role)
         out["hetzner_vms"] = [
             {
                 "name": v.get("name"),
@@ -247,21 +282,27 @@ def lichess_status(target: str = "all") -> dict[str, Any]:
     return out
 
 
-def lichess_logs(target: str = "local", tail: int = 80) -> str:
+def lichess_logs(
+    target: str = "local",
+    tail: int = 80,
+    *,
+    container_name: str = LOCAL_CONTAINER_NAME,
+    hetzner_role: str = "lichess",
+) -> str:
     """Fetch recent container logs from local Docker or Hetzner VM."""
     if target == "local":
         proc = subprocess.run(
-            ["docker", "logs", "--tail", str(tail), LOCAL_CONTAINER_NAME],
+            ["docker", "logs", "--tail", str(tail), container_name],
             text=True,
             capture_output=True,
         )
         return proc.stdout + proc.stderr
     if target == "hetzner":
-        vms = probe_hetzner_lichess_vms()
+        vms = probe_hetzner_lichess_vms(role=hetzner_role)
         if not vms:
             raise RuntimeError("No running Hetzner Lichess VM found.")
         ip = vms[0]["public_net"]["ipv4"]["ip"]
-        proc = ssh_run(ip, f"docker logs --tail {int(tail)} {LOCAL_CONTAINER_NAME} 2>&1")
+        proc = ssh_run(ip, f"docker logs --tail {int(tail)} {shlex.quote(container_name)} 2>&1")
         return proc.stdout
     raise ValueError(f"Unknown target '{target}'")
 
@@ -275,14 +316,18 @@ def lichess_matchmaking(
     min_rating: int = 2200,
     max_rating: int = 2600,
     rating_diff: int | None = None,
+    container_name: str = LOCAL_CONTAINER_NAME,
+    image_name: str = LOCAL_IMAGE_NAME,
+    hetzner_role: str = "lichess",
+    runtime_env_name: str = "lichess.runtime.env",
 ) -> dict[str, Any]:
     """Toggle automated outgoing bot matchmaking and restart the running bot container."""
     val = "true" if enable else "false"
     rating_diff_str = "none" if rating_diff is None else str(rating_diff)
     if target == "local":
-        env_path = repo_root / ".cesso" / "lichess.runtime.env"
+        env_path = repo_root / ".cesso" / runtime_env_name
         if not env_path.exists():
-            raise RuntimeError(f"Missing {env_path}; launch with 'cesso lichess up --target local' first.")
+            raise RuntimeError(f"Missing {env_path}; launch with 'lichess up --target local' first.")
         lines = env_path.read_text(encoding="utf-8").splitlines()
         updates = {
             "CESSO_MATCHMAKING": val,
@@ -307,7 +352,7 @@ def lichess_matchmaking(
                 new_lines.append(f"{k}={v}")
         env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
         env_path.chmod(0o600)
-        subprocess.run(["docker", "rm", "-f", LOCAL_CONTAINER_NAME], check=False, capture_output=True)
+        subprocess.run(["docker", "rm", "-f", container_name], check=False, capture_output=True)
         books_dir = repo_root / "data" / "openings"
         tb_dir = repo_root / "data" / "tablebases"
         subprocess.run(
@@ -316,7 +361,7 @@ def lichess_matchmaking(
                 "run",
                 "-d",
                 "--name",
-                LOCAL_CONTAINER_NAME,
+                container_name,
                 "--restart",
                 "unless-stopped",
                 "--env-file",
@@ -325,27 +370,28 @@ def lichess_matchmaking(
                 f"{books_dir}:/opt/cesso/data/openings:ro",
                 "-v",
                 f"{tb_dir}:/opt/cesso/data/tablebases:ro",
-                LOCAL_IMAGE_NAME,
+                image_name,
             ],
             check=True,
         )
         return {"target": "local", "matchmaking": enable}
 
     if target == "hetzner":
-        vms = probe_hetzner_lichess_vms()
+        vms = probe_hetzner_lichess_vms(role=hetzner_role)
         if not vms:
             raise RuntimeError("No running Hetzner Lichess VM found.")
         ip = vms[0]["public_net"]["ipv4"]["ip"]
         mode_arg = challenge_mode if challenge_mode is not None else ""
+        remote_env = f"/root/cesso/.{runtime_env_name}"
         cmd = (
             f"python3 -c {shlex.quote(_REMOTE_TOGGLE_PY)} "
-            f"{val} {int(min_rating)} {int(max_rating)} {shlex.quote(rating_diff_str)} {shlex.quote(mode_arg)} && "
-            f"docker rm -f {LOCAL_CONTAINER_NAME} >/dev/null 2>&1 || true && "
-            f"docker run -d --name {LOCAL_CONTAINER_NAME} --restart unless-stopped "
-            "--env-file /root/cesso/.lichess.runtime.env "
+            f"{val} {int(min_rating)} {int(max_rating)} {shlex.quote(rating_diff_str)} {shlex.quote(mode_arg)} {shlex.quote(remote_env)} && "
+            f"docker rm -f {shlex.quote(container_name)} >/dev/null 2>&1 || true && "
+            f"docker run -d --name {shlex.quote(container_name)} --restart unless-stopped "
+            f"--env-file {remote_env} "
             "-v /root/cesso/data/openings:/opt/cesso/data/openings:ro "
             "-v /root/cesso/data/tablebases:/opt/cesso/data/tablebases:ro "
-            "cesso-lichess:latest"
+            f"{shlex.quote(image_name)}"
         )
         ssh_run(ip, cmd)
         return {"target": "hetzner", "server": vms[0]["name"], "matchmaking": enable}
@@ -356,7 +402,7 @@ def lichess_matchmaking(
 _REMOTE_TOGGLE_PY = """
 import sys
 from pathlib import Path
-p = Path('/root/cesso/.lichess.runtime.env')
+p = Path(sys.argv[6] if len(sys.argv) > 6 else '/root/cesso/.lichess.runtime.env')
 updates = {
     'CESSO_MATCHMAKING': sys.argv[1],
     'CESSO_MIN_RATING': sys.argv[2],
@@ -384,23 +430,31 @@ p.chmod(0o600)
 """
 
 
-def lichess_down(*, target: str = "all", repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+def lichess_down(
+    *,
+    target: str = "all",
+    repo_root: Path = REPO_ROOT,
+    container_name: str = LOCAL_CONTAINER_NAME,
+    hetzner_role: str = "lichess",
+    runtime_env_name: str = "lichess.runtime.env",
+    state_file_name: str = "lichess_hetzner_state.json",
+) -> dict[str, Any]:
     """Stop local Lichess container and/or destroy live Hetzner Lichess VMs."""
     stopped_local = False
     destroyed_vms: list[str] = []
 
     if target in ("all", "local"):
-        proc = subprocess.run(["docker", "rm", "-f", LOCAL_CONTAINER_NAME], capture_output=True, text=True)
+        proc = subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, text=True)
         stopped_local = proc.returncode == 0
-        runtime_env = repo_root / ".cesso" / "lichess.runtime.env"
+        runtime_env = repo_root / ".cesso" / runtime_env_name
         if runtime_env.exists():
             runtime_env.unlink()
 
     if target in ("all", "hetzner"):
         client = HetznerClient()
-        vms = client.list_managed_servers(role="lichess")
+        vms = client.list_managed_servers(role=hetzner_role)
         ledger = BudgetLedger(repo_root / ".cesso" / "budget_ledger.jsonl")
-        state_file = repo_root / ".cesso" / "lichess_hetzner_state.json"
+        state_file = repo_root / ".cesso" / state_file_name
         meta: dict[str, Any] = {}
         if state_file.exists():
             meta = json.loads(state_file.read_text(encoding="utf-8"))
@@ -414,7 +468,7 @@ def lichess_down(*, target: str = "all", repo_root: Path = REPO_ROOT) -> dict[st
                 dur = max(1.0, (datetime.now(timezone.utc) - started).total_seconds())
                 ledger.record_session(
                     server_name=name,
-                    role="lichess",
+                    role=hetzner_role,
                     server_type=meta.get("server_type", "cx23"),
                     location=meta.get("location", "hel1"),
                     duration_seconds=dur,

@@ -36,5 +36,15 @@ desktop.ini
 /data/*
 !/data/README.md
 
+# ML / NNUE training checkpoints and raw datasets
+*.pt
+*.pth
+*.onnx
+*.nnue
+*.safetensors
+training/data/
+training/runs/
+training/.venv/
+
 scratchpad/
 sratchpad/

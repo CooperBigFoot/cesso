@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "catfish-train"
+version = "0.1.0"
+description = "Isolated offline PyTorch CUDA training and adversarial sparring pipeline for Catfish"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.26",
+    "chess>=1.11",
+    "zstandard>=0.23",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]

@@ -39,3 +39,19 @@ def test_no_secrets_committed() -> None:
         if path.suffix in {".py", ".yml", ".yaml", ".md", ".toml", ".sh", ".env"} or path.name.startswith("Dockerfile"):
             text = path.read_text(encoding="utf-8", errors="ignore")
             assert not token_re.search(text), f"Possible real Lichess token found in {path}"
+
+
+def test_vanguard_purity_preserved() -> None:
+    for rel in ("src/cesso/engine/evaluation.pyx", "src/cesso/engine/profiles.py"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").lower()
+        assert "catfish" not in text, f"Vanguard file {rel} references catfish"
+        for dep in FORBIDDEN_ML_DEPS:
+            assert dep not in text, f"Vanguard file {rel} references ML dependency '{dep}'"
+
+
+def test_tracked_bin_weights_stay_compact_and_scoped() -> None:
+    weights_dir = REPO_ROOT / "src" / "catfish" / "weights"
+    for path in _tracked_files():
+        if path.suffix.lower() == ".bin":
+            assert path.parent == weights_dir, f"Unexpected tracked .bin file outside src/catfish/weights/: {path}"
+            assert path.stat().st_size < 16 * 1024 * 1024, f"Tracked weight file too large: {path}"
