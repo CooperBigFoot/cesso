@@ -239,6 +239,11 @@ cdef void init_eval_params(EvalParams* params, object profile=None):
     params.space_squeeze = prof.space_squeeze
     params.castling_disruption = prof.castling_disruption
     params.contempt = prof.contempt
+    params.modern_search = prof.modern_search
+    params.correction_history = prof.correction_history
+    params.adaptive_time = prof.adaptive_time
+    params.trap_margin = prof.trap_margin
+    params.anti_simplify = prof.anti_simplify
 
 
 cdef void pawn_table_init(PawnTable* pt) noexcept nogil:

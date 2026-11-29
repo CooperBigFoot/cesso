@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import tempfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,22 +25,82 @@ from cesso.cloud.ledger import BudgetLedger
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _create_rust_archive_tarball(repo_root: Path, dest_tar: Path) -> bool:
-    """Create tarball of archived Rust baseline (tag v0.1.45) if tag exists locally."""
+def _create_git_ref_tarball(repo_root: Path, ref: str, dest_tar: Path) -> str:
+    """Create a tar.gz archive of a git ref and return its resolved commit SHA."""
     chk = subprocess.run(
-        ["git", "rev-parse", "--verify", "v0.1.45"],
+        ["git", "rev-parse", "--verify", ref],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
     )
     if chk.returncode != 0:
-        return False
+        raise RuntimeError(f"Git ref '{ref}' not found in {repo_root}: {chk.stderr.strip()}")
+    sha = chk.stdout.strip()
     subprocess.run(
-        ["git", "archive", "--format=tar.gz", "-o", str(dest_tar), "v0.1.45"],
+        ["git", "archive", "--format=tar.gz", "-o", str(dest_tar), sha],
         cwd=str(repo_root),
         check=True,
     )
-    return True
+    return sha
+
+
+def _create_rust_archive_tarball(repo_root: Path, dest_tar: Path) -> bool:
+    """Create tarball of archived Rust baseline (tag v0.1.45) if tag exists locally."""
+    try:
+        _create_git_ref_tarball(repo_root, "v0.1.45", dest_tar)
+        return True
+    except RuntimeError:
+        return False
+
+
+def _format_cesso_engine_opts(
+    cmd_path: str,
+    name: str,
+    profile: str,
+    *,
+    hash_mb: int = 32,
+    threads: int = 1,
+) -> str:
+    return (
+        f"-engine cmd={cmd_path} name={name} "
+        f"option.Hash={hash_mb} option.Threads={threads} option.EvalProfile={profile}"
+    )
+
+
+def _format_stockfish_engine_opts(
+    sf_bin: str,
+    elo: int,
+    *,
+    hash_mb: int = 32,
+    threads: int = 1,
+) -> str:
+    return (
+        f"-engine cmd={sf_bin} name=sf-{elo} "
+        f"option.Threads={threads} option.Hash={hash_mb} "
+        f"option.UCI_LimitStrength=true option.UCI_Elo={elo}"
+    )
+
+
+def verify_pgn_identities(pgn_text: str, expected_names: set[str]) -> dict[str, Any]:
+    """Verify PGN White/Black tags match the expected engine names."""
+    whites: Counter[str] = Counter()
+    blacks: Counter[str] = Counter()
+    for side, name in re.findall(r'^\[(White|Black)\s+"([^"]+)"\]', pgn_text, re.MULTILINE):
+        if side == "White":
+            whites[name] += 1
+        else:
+            blacks[name] += 1
+    total_w = sum(whites.values())
+    total_b = sum(blacks.values())
+    seen = set(whites) | set(blacks)
+    ok = total_w > 0 and total_w == total_b and seen == expected_names
+    return {
+        "ok": ok,
+        "games": total_w,
+        "white_counts": dict(whites),
+        "black_counts": dict(blacks),
+        "balanced_colors": dict(whites) == dict(blacks),
+    }
 
 
 def run_cloud_benchmark(
@@ -51,19 +113,26 @@ def run_cloud_benchmark(
     vs_rust: bool = True,
     rust_rounds: int = 20,
     tc: str = "8+0.08",
+    hash_mb: int = 32,
+    threads: int = 1,
+    baseline_ref: str | None = None,
+    baseline_profile: str = "vanguard",
+    ladder_both: bool = True,
     verify_docker: bool = True,
     preferred_type: str | None = None,
     preferred_location: str | None = None,
+    ledger_path: Path | None = None,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Provision one ephemeral Hetzner VM, run batched benchmarks, pull results, and destroy VM."""
     profiles = profiles or ["sharp", "asymmetric", "storm"]
     stockfish_elos = stockfish_elos if stockfish_elos is not None else [1800, 2000, 2200]
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    local_out_dir = repo_root / ".cesso" / "benchmarks" / run_id
+    local_out_dir = Path(out_dir) if out_dir is not None else (repo_root / ".cesso" / "benchmarks" / run_id)
     local_out_dir.mkdir(parents=True, exist_ok=True)
 
-    ledger = BudgetLedger(repo_root / ".cesso" / "budget_ledger.jsonl")
+    ledger = BudgetLedger(ledger_path if ledger_path is not None else (repo_root / ".cesso" / "budget_ledger.jsonl"))
     client = HetznerClient()
     candidates = client.build_candidates(
         "benchmark",
@@ -80,7 +149,11 @@ def run_cloud_benchmark(
     summary: dict[str, Any] = {
         "run_id": run_id,
         "tc": tc,
+        "hash_mb": hash_mb,
+        "threads": threads,
         "profiles": profiles,
+        "baseline_ref": baseline_ref,
+        "baseline_profile": baseline_profile if baseline_ref else None,
         "stockfish_elos": stockfish_elos,
         "vs_rust": vs_rust,
     }
@@ -158,17 +231,82 @@ def run_cloud_benchmark(
                 "chmod +x /root/tools/cesso-uci.sh",
             )
 
+            # Optionally build pinned baseline ref in its own isolated checkout + venv
+            baseline_sha: str | None = None
+            if baseline_ref:
+                with tempfile.TemporaryDirectory() as tmpb:
+                    base_tar = Path(tmpb) / "cesso-baseline.tar.gz"
+                    baseline_sha = _create_git_ref_tarball(repo_root, baseline_ref, base_tar)
+                    subprocess.run(
+                        [
+                            "scp",
+                            "-o", "StrictHostKeyChecking=no",
+                            "-o", "UserKnownHostsFile=/dev/null",
+                            str(base_tar),
+                            f"root@{srv.ip}:/root/cesso-baseline.tar.gz",
+                        ],
+                        check=True,
+                    )
+                ssh_run(
+                    srv.ip,
+                    "export PATH=/root/.local/bin:$PATH && "
+                    "rm -rf /root/cesso-baseline && mkdir -p /root/cesso-baseline && "
+                    "tar -xzf /root/cesso-baseline.tar.gz -C /root/cesso-baseline && "
+                    "cd /root/cesso-baseline && "
+                    "uv python install 3.12 && "
+                    "uv sync --extra dev --no-install-project && "
+                    "uv sync --extra dev --no-build-isolation && "
+                    "uv run --no-sync python setup.py build_ext --inplace && "
+                    "cat << 'EOF' > /root/tools/cesso-baseline-uci.sh\n"
+                    "#!/usr/bin/env bash\n"
+                    "exec /root/cesso-baseline/.venv/bin/python -m cesso.uci\n"
+                    "EOF\n"
+                    "chmod +x /root/tools/cesso-baseline-uci.sh",
+                )
+                summary["baseline_sha"] = baseline_sha
+
+            sf_bin_proc = ssh_run(srv.ip, "command -v stockfish || echo /usr/games/stockfish")
+            sf_bin = sf_bin_proc.stdout.strip().splitlines()[-1]
+
+            # Capture engine UCI identities and binary hashes before matches
+            id_cmds = [
+                "echo '=== candidate ===' && printf 'uci\\nquit\\n' | /root/tools/cesso-uci.sh | grep '^id '",
+                f"echo '=== stockfish ===' && sha256sum {shlex.quote(sf_bin)} && printf 'uci\\nquit\\n' | {shlex.quote(sf_bin)} | grep '^id '",
+            ]
+            if baseline_ref:
+                id_cmds.append(
+                    "echo '=== baseline ===' && printf 'uci\\nquit\\n' | /root/tools/cesso-baseline-uci.sh | grep '^id '"
+                )
+            id_proc = ssh_run(srv.ip, " && ".join(id_cmds))
+            summary["engine_identities"] = id_proc.stdout.strip()
+
             # 1. NPS & depth benchmark
-            bench_proc = ssh_run(
-                srv.ip,
-                "cd /root/cesso && /root/cesso/.venv/bin/python -m cesso bench --depth 9 --threads 1 > /root/results/nps_bench.txt && "
-                "/root/cesso/.venv/bin/python -m cesso bench --depth 9 --threads $(nproc) >> /root/results/nps_bench.txt && "
-                "cat /root/results/nps_bench.txt",
-            )
+            bench_cmds = [
+                f"cd /root/cesso && /root/cesso/.venv/bin/python -m cesso bench --depth 9 --threads 1 --hash {hash_mb} --profile {shlex.quote(profiles[0])} > /root/results/nps_bench.txt",
+                f"/root/cesso/.venv/bin/python -m cesso bench --depth 9 --threads $(nproc) --hash {hash_mb} --profile {shlex.quote(profiles[0])} >> /root/results/nps_bench.txt",
+            ]
+            if baseline_ref:
+                bench_cmds.append(
+                    f"cd /root/cesso-baseline && /root/cesso-baseline/.venv/bin/python -m cesso bench --depth 9 --threads 1 --hash {hash_mb} --profile {shlex.quote(baseline_profile)} >> /root/results/nps_bench.txt"
+                )
+                bench_cmds.append(
+                    f"/root/cesso-baseline/.venv/bin/python -m cesso bench --depth 9 --threads $(nproc) --hash {hash_mb} --profile {shlex.quote(baseline_profile)} >> /root/results/nps_bench.txt"
+                )
+            bench_cmds.append("cat /root/results/nps_bench.txt")
+            bench_proc = ssh_run(srv.ip, " && ".join(bench_cmds))
             summary["nps_bench"] = bench_proc.stdout.strip()
 
-            # Helper to run a fastchess match
-            def run_fastchess(match_name: str, eng1_opts: str, eng2_opts: str, rounds: int, concurrency: str = "$(nproc)") -> str:
+            # Helper to run a fastchess match and verify PGN player identities
+            pgn_checks: dict[str, Any] = {}
+
+            def run_fastchess(
+                match_name: str,
+                eng1_opts: str,
+                eng2_opts: str,
+                rounds: int,
+                expected_names: set[str],
+                concurrency: str = "$(nproc)",
+            ) -> str:
                 cmd = (
                     f"cd /root/cesso && "
                     f"CONC={concurrency}; "
@@ -182,31 +320,82 @@ def run_cloud_benchmark(
                     f"tail -n 35 /root/results/{match_name}.log"
                 )
                 res = ssh_run(srv.ip, cmd)
+                pgn_proc = ssh_run(
+                    srv.ip,
+                    f"grep -E '^\\[(White|Black) ' /root/results/{match_name}.pgn || true",
+                    check=False,
+                )
+                pgn_checks[match_name] = verify_pgn_identities(pgn_proc.stdout, expected_names)
                 return res.stdout
 
-            # 2. A/B Self-play: each candidate vs classic baseline (+ head-to-head if 2 candidates)
+            # 2. A/B Self-play: pinned baseline vs candidate (if baseline_ref) + classic comparisons
             ab_results: dict[str, str] = {}
-            for prof in profiles:
-                e1 = f"-engine cmd=/root/tools/cesso-uci.sh name=cesso-{prof} option.Hash=32 option.Threads=1 option.EvalProfile={prof}"
-                e2 = "-engine cmd=/root/tools/cesso-uci.sh name=cesso-classic option.Hash=32 option.Threads=1 option.EvalProfile=classic"
-                ab_results[f"{prof}_vs_classic"] = run_fastchess(f"ab_{prof}_vs_classic", e1, e2, ab_rounds)
-            if len(profiles) == 2:
-                e1 = f"-engine cmd=/root/tools/cesso-uci.sh name=cesso-{profiles[0]} option.Hash=32 option.Threads=1 option.EvalProfile={profiles[0]}"
-                e2 = f"-engine cmd=/root/tools/cesso-uci.sh name=cesso-{profiles[1]} option.Hash=32 option.Threads=1 option.EvalProfile={profiles[1]}"
-                ab_results[f"{profiles[0]}_vs_{profiles[1]}"] = run_fastchess(
-                    f"ab_{profiles[0]}_vs_{profiles[1]}", e1, e2, ab_rounds
-                )
+            if baseline_ref:
+                for prof in profiles:
+                    cand_name = f"cesso-{prof}"
+                    base_name = f"cesso-{baseline_profile}-baseline"
+                    e1 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-uci.sh", cand_name, prof, hash_mb=hash_mb, threads=threads
+                    )
+                    e2 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-baseline-uci.sh",
+                        base_name,
+                        baseline_profile,
+                        hash_mb=hash_mb,
+                        threads=threads,
+                    )
+                    ab_results[f"{prof}_vs_baseline"] = run_fastchess(
+                        f"ab_{prof}_vs_baseline", e1, e2, ab_rounds, {cand_name, base_name}
+                    )
+            else:
+                for prof in profiles:
+                    cand_name = f"cesso-{prof}"
+                    e1 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-uci.sh", cand_name, prof, hash_mb=hash_mb, threads=threads
+                    )
+                    e2 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-uci.sh", "cesso-classic", "classic", hash_mb=hash_mb, threads=threads
+                    )
+                    ab_results[f"{prof}_vs_classic"] = run_fastchess(
+                        f"ab_{prof}_vs_classic", e1, e2, ab_rounds, {cand_name, "cesso-classic"}
+                    )
+                if len(profiles) == 2:
+                    n0, n1 = f"cesso-{profiles[0]}", f"cesso-{profiles[1]}"
+                    e1 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-uci.sh", n0, profiles[0], hash_mb=hash_mb, threads=threads
+                    )
+                    e2 = _format_cesso_engine_opts(
+                        "/root/tools/cesso-uci.sh", n1, profiles[1], hash_mb=hash_mb, threads=threads
+                    )
+                    ab_results[f"{profiles[0]}_vs_{profiles[1]}"] = run_fastchess(
+                        f"ab_{profiles[0]}_vs_{profiles[1]}", e1, e2, ab_rounds, {n0, n1}
+                    )
             summary["ab_results"] = ab_results
 
-            # 3. Matches vs capped-Elo Stockfish
+            # 3. Matches vs capped-Elo Stockfish (candidate and, when pinned, baseline too)
             sf_results: dict[str, str] = {}
-            sf_bin_proc = ssh_run(srv.ip, "command -v stockfish || echo /usr/games/stockfish")
-            sf_bin = sf_bin_proc.stdout.strip().splitlines()[-1]
             best_prof = profiles[0]
+            cand_name = f"cesso-{best_prof}"
             for elo in stockfish_elos:
-                e1 = f"-engine cmd=/root/tools/cesso-uci.sh name=cesso-{best_prof} option.Hash=32 option.Threads=1 option.EvalProfile={best_prof}"
-                e2 = f"-engine cmd={sf_bin} name=sf-{elo} option.Threads=1 option.UCI_LimitStrength=true option.UCI_Elo={elo}"
-                sf_results[f"vs_sf_{elo}"] = run_fastchess(f"vs_sf_{elo}", e1, e2, sf_rounds)
+                e1 = _format_cesso_engine_opts(
+                    "/root/tools/cesso-uci.sh", cand_name, best_prof, hash_mb=hash_mb, threads=threads
+                )
+                e2 = _format_stockfish_engine_opts(sf_bin, elo, hash_mb=hash_mb, threads=threads)
+                sf_results[f"{best_prof}_vs_sf_{elo}"] = run_fastchess(
+                    f"vs_sf_{elo}_{best_prof}", e1, e2, sf_rounds, {cand_name, f"sf-{elo}"}
+                )
+                if baseline_ref and ladder_both:
+                    base_name = f"cesso-{baseline_profile}-baseline"
+                    eb = _format_cesso_engine_opts(
+                        "/root/tools/cesso-baseline-uci.sh",
+                        base_name,
+                        baseline_profile,
+                        hash_mb=hash_mb,
+                        threads=threads,
+                    )
+                    sf_results[f"baseline_vs_sf_{elo}"] = run_fastchess(
+                        f"vs_sf_{elo}_baseline", eb, e2, sf_rounds, {base_name, f"sf-{elo}"}
+                    )
             summary["stockfish_results"] = sf_results
 
             # 4. Matches vs archived Rust v0.1.45 (HCE and NNUE)
@@ -238,12 +427,20 @@ def run_cloud_benchmark(
                             "cp target/release/cesso /root/tools/cesso-rust-nnue",
                         )
                         rust_results: dict[str, str] = {}
-                        e1 = f"-engine cmd=/root/tools/cesso-uci.sh name=cesso-py-{best_prof} option.Hash=32 option.Threads=1 option.EvalProfile={best_prof}"
-                        e_hce = "-engine cmd=/root/tools/cesso-rust-hce name=cesso-rust-v0.1.45-hce option.Hash=32 option.Threads=1"
-                        e_nnue = "-engine cmd=/root/tools/cesso-rust-nnue name=cesso-rust-v0.1.45-nnue option.Hash=32 option.Threads=1"
-                        rust_results["vs_rust_hce"] = run_fastchess("vs_rust_hce", e1, e_hce, rust_rounds)
-                        rust_results["vs_rust_nnue"] = run_fastchess("vs_rust_nnue", e1, e_nnue, rust_rounds)
+                        rust_cand = f"cesso-py-{best_prof}"
+                        e1 = _format_cesso_engine_opts(
+                            "/root/tools/cesso-uci.sh", rust_cand, best_prof, hash_mb=hash_mb, threads=threads
+                        )
+                        e_hce = f"-engine cmd=/root/tools/cesso-rust-hce name=cesso-rust-v0.1.45-hce option.Hash={hash_mb} option.Threads={threads}"
+                        e_nnue = f"-engine cmd=/root/tools/cesso-rust-nnue name=cesso-rust-v0.1.45-nnue option.Hash={hash_mb} option.Threads={threads}"
+                        rust_results["vs_rust_hce"] = run_fastchess(
+                            "vs_rust_hce", e1, e_hce, rust_rounds, {rust_cand, "cesso-rust-v0.1.45-hce"}
+                        )
+                        rust_results["vs_rust_nnue"] = run_fastchess(
+                            "vs_rust_nnue", e1, e_nnue, rust_rounds, {rust_cand, "cesso-rust-v0.1.45-nnue"}
+                        )
                         summary["rust_results"] = rust_results
+            summary["pgn_identity_check"] = pgn_checks
 
             # 5. Docker image build & dry config/UCI verification (no live token connection)
             if verify_docker:
@@ -254,7 +451,7 @@ def run_cloud_benchmark(
                     "docker run --rm --entrypoint /bin/sh "
                     "-e LICHESS_BOT_TOKEN=lip_dry_validation_token_0000 "
                     "cesso-lichess:bench -c '"
-                    "python3 -m cesso.lichess.config --output /lichess-bot/config.yml && "
+                    "PYTHONPATH=/opt/cesso/src python3 -m cesso.lichess.config --output /lichess-bot/config.yml && "
                     "python3 -c \"from lib.config import load_config; cfg = load_config(\\\"/lichess-bot/config.yml\\\"); assert cfg.engine.ponder is True; print(\\\"CONFIG_VALIDATED\\\")\" && "
                     "printf \"uci\\nisready\\nquit\\n\" | /opt/cesso/.venv/bin/cesso-uci | grep -q uciok && "
                     "echo DOCKER_DRY_OK'"

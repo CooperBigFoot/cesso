@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import time
+from pathlib import Path
 
 from cesso.cloud.benchmark import run_cloud_benchmark
 from cesso.cloud.hetzner import HetznerClient
@@ -105,10 +106,18 @@ def main(argv: list[str] | None = None) -> int:
     p_cb.add_argument("--no-rust", action="store_true")
     p_cb.add_argument("--rust-rounds", type=int, default=20)
     p_cb.add_argument("--tc", default="8+0.08")
+    p_cb.add_argument("--hash", type=int, default=32)
+    p_cb.add_argument("--threads", type=int, default=1)
+    p_cb.add_argument("--baseline-ref", default=None)
+    p_cb.add_argument("--baseline-profile", default="vanguard")
+    p_cb.add_argument("--no-ladder-both", action="store_true")
+    p_cb.add_argument("--ledger-path", default=None)
+    p_cb.add_argument("--out-dir", default=None)
     p_cb.add_argument("--no-docker", action="store_true")
     p_cb.add_argument("--type", dest="server_type", default=None)
     p_cb.add_argument("--location", default=None)
-    cloud_sub.add_parser("budget", help="Show cumulative Hetzner Cloud spend ledger")
+    p_cbg = cloud_sub.add_parser("budget", help="Show cumulative Hetzner Cloud spend ledger")
+    p_cbg.add_argument("--ledger-path", default=None)
     cloud_sub.add_parser("status", help="List active Hetzner servers managed by cesso")
     p_cc = cloud_sub.add_parser("cleanup", help="Destroy lingering Hetzner servers for a role")
     p_cc.add_argument("--role", default="benchmark", choices=["benchmark", "lichess"])
@@ -184,14 +193,23 @@ def main(argv: list[str] | None = None) -> int:
                 vs_rust=not args.no_rust,
                 rust_rounds=args.rust_rounds,
                 tc=args.tc,
+                hash_mb=args.hash,
+                threads=args.threads,
+                baseline_ref=args.baseline_ref,
+                baseline_profile=args.baseline_profile,
+                ladder_both=not args.no_ladder_both,
                 verify_docker=not args.no_docker,
                 preferred_type=args.server_type,
                 preferred_location=args.location,
+                ledger_path=Path(args.ledger_path) if args.ledger_path else None,
+                out_dir=Path(args.out_dir) if args.out_dir else None,
             )
             print(json.dumps(res, indent=2))
             return 0
         if args.cloud_cmd == "budget":
-            print(json.dumps(BudgetLedger().summary(), indent=2))
+            lp = Path(args.ledger_path) if args.ledger_path else None
+            ledger = BudgetLedger(lp) if lp else BudgetLedger()
+            print(json.dumps(ledger.summary(), indent=2))
             return 0
         if args.cloud_cmd == "status":
             print(json.dumps(HetznerClient().list_managed_servers(), indent=2))

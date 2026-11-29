@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cesso"
-version = "0.2.0"
+version = "0.3.0"
 description = "Fast purely rule-based Python/Cython UCI chess engine with Hetzner cloud benchmarking and Lichess bot lifecycle control"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

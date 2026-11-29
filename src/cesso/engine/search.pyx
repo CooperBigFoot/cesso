@@ -9,7 +9,7 @@ import threading
 
 from cesso.engine.attacks cimport (
     WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NO_PIECE,
-    PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS,
+    PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, BETWEEN_BB, LINE_BB, PASSED_MASK,
     ensure_initialized, popcount64, lsb64, pop_lsb64,
     rook_attacks, bishop_attacks,
 )
@@ -133,6 +133,8 @@ cdef inline void tt_store(
     cdef uint32_t old_move = <uint32_t>(old_data & 0xFFFFFFFFULL)
 
     if old_data != 0:
+        if depth == 0 and old_age == tt.age and old_depth > 0:
+            return
         if old_key == key:
             if move == MOVE_NONE:
                 move = old_move
@@ -256,6 +258,78 @@ cdef inline int _draw_score(SearchState* st) noexcept nogil:
     return c
 
 
+cdef inline uint32_t _non_pawn_hash(Position* pos, int side) noexcept nogil:
+    cdef uint64_t h = (
+        pos.pieces[side][KNIGHT] * 0x9E3779B97F4A7C15ULL
+        ^ pos.pieces[side][BISHOP] * 0xBF58476D1CE4E5B9ULL
+        ^ pos.pieces[side][ROOK] * 0x94D049BB133111EBULL
+        ^ pos.pieces[side][QUEEN] * 0xD6E8FEB86659FD93ULL
+    )
+    h ^= h >> 30
+    h *= 0xBF58476D1CE4E5B9ULL
+    h ^= h >> 27
+    return <uint32_t>(h & 16383ULL)
+
+
+cdef inline bint _is_direct_check(Position* pos, uint32_t m, int opp_ksq, uint64_t occ) noexcept nogil:
+    cdef int to_sq = move_to(m)
+    cdef int piece = move_piece(m)
+    cdef uint64_t to_bb = 1ULL << to_sq
+    if move_promo(m) != NO_PIECE:
+        return True
+    if piece == PAWN:
+        return (PAWN_ATTACKS[pos.side ^ 1][opp_ksq] & to_bb) != 0
+    elif piece == KNIGHT:
+        return (KNIGHT_ATTACKS[opp_ksq] & to_bb) != 0
+    elif piece == BISHOP:
+        return (bishop_attacks(opp_ksq, occ) & to_bb) != 0
+    elif piece == ROOK:
+        return (rook_attacks(opp_ksq, occ) & to_bb) != 0
+    elif piece == QUEEN:
+        return ((bishop_attacks(opp_ksq, occ) | rook_attacks(opp_ksq, occ)) & to_bb) != 0
+    return False
+
+
+cdef inline uint64_t _dc_blockers(Position* pos, int opp_ksq, uint64_t occ) noexcept nogil:
+    cdef int side = pos.side
+    cdef uint64_t own_occ = pos.occ[side]
+    cdef uint64_t snipers = (
+        (bishop_attacks(opp_ksq, 0ULL) & (pos.pieces[side][BISHOP] | pos.pieces[side][QUEEN]))
+        | (rook_attacks(opp_ksq, 0ULL) & (pos.pieces[side][ROOK] | pos.pieces[side][QUEEN]))
+    )
+    cdef uint64_t blockers = 0ULL
+    cdef uint64_t between
+    cdef int sq
+    while snipers:
+        sq = pop_lsb64(&snipers)
+        between = BETWEEN_BB[sq][opp_ksq] & occ
+        if between != 0ULL and (between & (between - 1ULL)) == 0ULL:
+            blockers |= (between & own_occ)
+    return blockers
+
+
+cdef inline bint _is_exact_check(
+    Position* pos, uint32_t m, int opp_ksq, uint64_t occ, uint64_t dc_blockers
+) noexcept nogil:
+    if _is_direct_check(pos, m, opp_ksq, occ):
+        return True
+    cdef int from_sq = move_from(m)
+    if (dc_blockers & (1ULL << from_sq)) != 0ULL:
+        if (LINE_BB[from_sq][opp_ksq] & (1ULL << move_to(m))) == 0ULL:
+            return True
+    return False
+
+
+cdef inline bint _is_advanced_passed_push(Position* pos, uint32_t m) noexcept nogil:
+    if move_piece(m) != PAWN:
+        return False
+    cdef int to_sq = move_to(m)
+    cdef int rr = (to_sq >> 3) if pos.side == WHITE else (7 - (to_sq >> 3))
+    if rr < 5:
+        return False
+    return (PASSED_MASK[pos.side][to_sq] & pos.pieces[pos.side ^ 1][PAWN]) == 0
+
+
 cdef void _score_moves(
     SearchState* st, uint32_t* moves, int* scores, int n, uint32_t tt_move, int ply, bint is_qsearch
 ) noexcept nogil:
@@ -263,6 +337,9 @@ cdef void _score_moves(
     cdef uint32_t m, cm = MOVE_NONE
     cdef int prev_p = st.prev_piece[ply] if ply > 0 else NO_PIECE
     cdef int prev_to = move_to(st.prev_move[ply]) if (ply > 0 and st.prev_move[ply] != MOVE_NONE) else -1
+    cdef int prev2_p = st.prev_piece[ply - 1] if ply > 1 else NO_PIECE
+    cdef int prev2_to = move_to(st.prev_move[ply - 1]) if (ply > 1 and st.prev_move[ply - 1] != MOVE_NONE) else -1
+    cdef bint modern = st.eval_params.modern_search > 0
     if not is_qsearch and prev_to >= 0 and prev_p < 6:
         cm = st.countermoves[prev_p][prev_to]
 
@@ -281,6 +358,8 @@ cdef void _score_moves(
             sc = PIECE_VALUES[cap] * 16 - PIECE_VALUES[piece]
             if promo != NO_PIECE:
                 sc += PIECE_VALUES[promo] * 16
+            if modern and cap < 6:
+                sc += st.caphist[piece][to_sq][cap] // 32
             if see_ge(&st.pos, m, 0):
                 scores[i] = 1000000 + sc
             else:
@@ -298,9 +377,11 @@ cdef void _score_moves(
                 sc = st.history[st.pos.side][from_sq][to_sq]
                 if prev_to >= 0 and prev_p < 6:
                     sc += st.conthist[prev_p][prev_to][piece][to_sq]
+                if modern and prev2_to >= 0 and prev2_p < 6:
+                    sc += st.conthist2[prev2_p][prev2_to][piece][to_sq]
                 scores[i] = sc
         else:
-            scores[i] = 0
+            scores[i] = 50000 if modern else 0
 
 
 cdef inline void _pick_best(uint32_t* moves, int* scores, int n, int idx) noexcept nogil:
@@ -316,7 +397,7 @@ cdef inline void _pick_best(uint32_t* moves, int* scores, int n, int idx) noexce
         scores[idx], scores[best_i] = scores[best_i], scores[idx]
 
 
-cdef int _qsearch(SearchState* st, int alpha, int beta, int ply) noexcept nogil:
+cdef int _qsearch(SearchState* st, int alpha, int beta, int ply, int qply) noexcept nogil:
     st.nodes += 1
     if (st.nodes & 2047) == 0 or (st.node_limit > 0 and st.nodes >= st.node_limit):
         _check_limits(st)
@@ -328,55 +409,129 @@ cdef int _qsearch(SearchState* st, int alpha, int beta, int ply) noexcept nogil:
     if ply >= MAX_PLY - 1:
         return evaluate(&st.pos, &st.eval_params, &st.pawn_table)
 
+    cdef bint pv_node = (beta - alpha) > 1
+    cdef bint modern = st.eval_params.modern_search > 0
+    cdef int orig_alpha = alpha
+    cdef uint32_t tt_move = MOVE_NONE
+    cdef int tt_score = 0
+    cdef int tt_depth = 0
+    cdef int tt_bound = BOUND_NONE
+    cdef bint tt_hit = False
+    if modern:
+        tt_hit = tt_probe(st.tt, st.pos.hash, &tt_move, &tt_score, &tt_depth, &tt_bound)
+        if tt_hit:
+            tt_score = score_from_tt(tt_score, ply)
+            if not pv_node:
+                if tt_bound == BOUND_EXACT:
+                    return tt_score
+                if tt_bound == BOUND_LOWER and tt_score >= beta:
+                    return tt_score
+                if tt_bound == BOUND_UPPER and tt_score <= alpha:
+                    return tt_score
+
     cdef bint in_ck = in_check(&st.pos)
     cdef int stand_pat = 0
+    cdef int best_score = -INF_SCORE
     if not in_ck:
         stand_pat = evaluate(&st.pos, &st.eval_params, &st.pawn_table)
+        if tt_hit and modern and tt_score > -MATE_BOUND and tt_score < MATE_BOUND:
+            if (
+                tt_bound == BOUND_EXACT
+                or (tt_bound == BOUND_LOWER and tt_score > stand_pat)
+                or (tt_bound == BOUND_UPPER and tt_score < stand_pat)
+            ):
+                stand_pat = tt_score
         if stand_pat >= beta:
             return stand_pat
+        best_score = stand_pat
         if stand_pat > alpha:
             alpha = stand_pat
 
     cdef uint32_t moves[256]
     cdef int scores[256]
-    cdef int n = generate_pseudo_moves(&st.pos, moves) if in_ck else generate_pseudo_tactical(&st.pos, moves)
-    _score_moves(st, moves, scores, n, MOVE_NONE, ply, True)
+    cdef bint gen_qchecks = (
+        not in_ck
+        and qply == 0
+        and modern
+        and (pv_node or stand_pat + 150 >= alpha)
+    )
+    cdef int n = generate_pseudo_moves(&st.pos, moves) if (in_ck or gen_qchecks) else generate_pseudo_tactical(&st.pos, moves)
+    cdef uint64_t opp_kbb = st.pos.pieces[st.pos.side ^ 1][KING]
+    cdef int opp_ksq = lsb64(opp_kbb) if opp_kbb else 0
+    cdef uint64_t all_occ = st.pos.all_occ
+    cdef uint64_t q_dc = 0ULL
+    cdef int n_filtered = n
+    cdef int k
+    if gen_qchecks:
+        q_dc = _dc_blockers(&st.pos, opp_ksq, all_occ)
+        n_filtered = 0
+        for k in range(n):
+            if move_is_tactical(moves[k]) or _is_exact_check(&st.pos, moves[k], opp_ksq, all_occ, q_dc):
+                moves[n_filtered] = moves[k]
+                n_filtered += 1
+        n = n_filtered
+    _score_moves(st, moves, scores, n, tt_move if modern else MOVE_NONE, ply, True)
 
     cdef int legal_count = 0
     cdef int i, sc, promo
-    cdef uint32_t m
+    cdef uint32_t m, best_move = MOVE_NONE
+    cdef bint is_tac, gives_ck
 
     for i in range(n):
         _pick_best(moves, scores, n, i)
         m = moves[i]
         promo = move_promo(m)
+        is_tac = move_is_tactical(m)
         if not in_ck:
-            # Skip losing captures in qsearch
-            if scores[i] < 0:
-                continue
-            # Delta pruning
-            if promo == NO_PIECE and stand_pat + PIECE_VALUES[move_captured(m)] + 220 < alpha:
-                continue
+            if not is_tac:
+                if not see_ge(&st.pos, m, 0):
+                    continue
+            else:
+                # Skip losing captures in qsearch
+                if scores[i] < 0 and m != tt_move:
+                    continue
+                # Delta pruning
+                if promo == NO_PIECE and stand_pat + PIECE_VALUES[move_captured(m)] + 220 < alpha:
+                    continue
 
         if not make_move(&st.pos, m):
             continue
+        if not in_ck and not is_tac:
+            gives_ck = in_check(&st.pos)
+            if not gives_ck:
+                unmake_move(&st.pos, m)
+                continue
         legal_count += 1
-        sc = -_qsearch(st, -beta, -alpha, ply + 1)
+        sc = -_qsearch(st, -beta, -alpha, ply + 1, qply + 1)
         unmake_move(&st.pos, m)
 
         if st.timed_out:
             return 0
+        if sc > best_score:
+            best_score = sc
+            best_move = m
         if sc >= beta:
+            if modern:
+                tt_store(st.tt, st.pos.hash, best_move, score_to_tt(best_score, ply), 0, BOUND_LOWER)
             return sc
         if sc > alpha:
             alpha = sc
 
     if in_ck and legal_count == 0:
         return -MATE_SCORE + ply
+    if modern:
+        tt_store(
+            st.tt,
+            st.pos.hash,
+            best_move,
+            score_to_tt(best_score, ply),
+            0,
+            BOUND_EXACT if best_score > orig_alpha else BOUND_UPPER,
+        )
     return alpha
 
 
-cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint allow_null) noexcept nogil:
+cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint allow_null, bint cut_node) noexcept nogil:
     st.pv_len[ply] = 0
     st.nodes += 1
     if (st.nodes & 2047) == 0 or (st.node_limit > 0 and st.nodes >= st.node_limit):
@@ -414,29 +569,59 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
         return evaluate(&st.pos, &st.eval_params, &st.pawn_table)
 
     if depth <= 0:
-        return _qsearch(st, alpha, beta, ply)
+        return _qsearch(st, alpha, beta, ply, 0)
 
     # Transposition table probe
     cdef uint32_t tt_move = MOVE_NONE
     cdef int tt_score = 0
     cdef int tt_depth = 0
     cdef int tt_bound = BOUND_NONE
-    cdef bint tt_hit = tt_probe(st.tt, st.pos.hash, &tt_move, &tt_score, &tt_depth, &tt_bound)
-    if tt_hit:
-        tt_score = score_from_tt(tt_score, ply)
-        if not root_node and not pv_node and tt_depth >= depth:
-            if tt_bound == BOUND_EXACT:
-                return tt_score
-            if tt_bound == BOUND_LOWER and tt_score >= beta:
-                return tt_score
-            if tt_bound == BOUND_UPPER and tt_score <= alpha:
-                return tt_score
+    cdef uint32_t excluded = st.excluded_move[ply]
+    cdef bint tt_hit = False
+    if excluded == MOVE_NONE:
+        tt_hit = tt_probe(st.tt, st.pos.hash, &tt_move, &tt_score, &tt_depth, &tt_bound)
+        if tt_hit:
+            tt_score = score_from_tt(tt_score, ply)
+            if not root_node and not pv_node and tt_depth >= depth:
+                if tt_bound == BOUND_EXACT:
+                    return tt_score
+                if tt_bound == BOUND_LOWER and tt_score >= beta:
+                    return tt_score
+                if tt_bound == BOUND_UPPER and tt_score <= alpha:
+                    return tt_score
+
+    cdef bint modern = st.eval_params.modern_search > 0
+    cdef bint use_corr = st.eval_params.correction_history > 0
 
     # Static evaluation & improving flag
     cdef int eval_score = 0
+    cdef int uncorr_eval = 0
+    cdef int corr_idx = <int>(st.pos.pawn_hash & 16383ULL)
+    cdef uint32_t npw_idx = _non_pawn_hash(&st.pos, WHITE) if use_corr else 0
+    cdef uint32_t npb_idx = _non_pawn_hash(&st.pos, BLACK) if use_corr else 0
+    cdef int corr_adj
     cdef bint improving = False
     if not in_ck:
-        eval_score = evaluate(&st.pos, &st.eval_params, &st.pawn_table)
+        uncorr_eval = evaluate(&st.pos, &st.eval_params, &st.pawn_table)
+        eval_score = uncorr_eval
+        if use_corr:
+            corr_adj = (
+                (st.pawn_corr[st.pos.side][corr_idx] // 32)
+                + (st.np_corr[st.pos.side][0][npw_idx] // 48)
+                + (st.np_corr[st.pos.side][1][npb_idx] // 48)
+            )
+            if corr_adj > 200:
+                corr_adj = 200
+            elif corr_adj < -200:
+                corr_adj = -200
+            eval_score += corr_adj
+            if tt_hit and tt_score > -MATE_BOUND and tt_score < MATE_BOUND:
+                if (
+                    tt_bound == BOUND_EXACT
+                    or (tt_bound == BOUND_LOWER and tt_score > eval_score)
+                    or (tt_bound == BOUND_UPPER and tt_score < eval_score)
+                ):
+                    eval_score = tt_score
         st.static_eval[ply] = eval_score
         if ply >= 2 and st.static_eval[ply - 2] != INF_SCORE:
             improving = eval_score > st.static_eval[ply - 2]
@@ -444,43 +629,101 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
         st.static_eval[ply] = INF_SCORE
 
     # Reverse Futility Pruning (RFP)
-    if not root_node and not pv_node and not in_ck and depth <= 7:
-        if eval_score - 85 * (depth - (1 if improving else 0)) >= beta:
-            return eval_score
+    if not root_node and not pv_node and not in_ck and excluded == MOVE_NONE and depth <= 7:
+        if (not modern) or has_non_pawn_material(&st.pos, st.pos.side):
+            if eval_score - 85 * (depth - (1 if improving else 0)) >= beta:
+                return eval_score
 
     # Razoring
     cdef int razor_sc
-    if not root_node and not pv_node and not in_ck and depth <= 2:
+    if not root_node and not pv_node and not in_ck and excluded == MOVE_NONE and depth <= 2:
         if eval_score + 200 * depth <= alpha:
-            razor_sc = _qsearch(st, alpha, beta, ply)
+            razor_sc = _qsearch(st, alpha, beta, ply, 0)
             if st.timed_out:
                 return 0
             if razor_sc <= alpha:
                 return razor_sc
 
-    # Null Move Pruning (NMP)
-    cdef int null_r, null_sc
-    if not root_node and not pv_node and not in_ck and allow_null and depth >= 3:
+    # Null Move Pruning (NMP) with verification search at high depth
+    cdef int null_r, null_sc, ver_sc, nmp_diff
+    if not root_node and not pv_node and not in_ck and excluded == MOVE_NONE and allow_null and depth >= 3:
         if has_non_pawn_material(&st.pos, st.pos.side) and eval_score >= beta:
-            null_r = 3 + depth // 4
-            if eval_score - beta >= 200:
-                null_r += 1
+            if modern:
+                nmp_diff = (eval_score - beta) // 200
+                if nmp_diff > 3:
+                    nmp_diff = 3
+                elif nmp_diff < 0:
+                    nmp_diff = 0
+                null_r = 3 + depth // 3 + nmp_diff
+            else:
+                null_r = 3 + depth // 4
+                if eval_score - beta >= 200:
+                    null_r += 1
             if null_r > depth - 1:
                 null_r = depth - 1
             make_null_move(&st.pos)
             st.prev_move[ply + 1] = MOVE_NONE
             st.prev_piece[ply + 1] = NO_PIECE
-            null_sc = -_negamax(st, depth - 1 - null_r, -beta, -beta + 1, ply + 1, False)
+            st.excluded_move[ply + 1] = MOVE_NONE
+            null_sc = -_negamax(st, depth - 1 - null_r, -beta, -beta + 1, ply + 1, False, not cut_node)
             unmake_null_move(&st.pos)
             if st.timed_out:
                 return 0
             if null_sc >= beta:
                 if null_sc >= MATE_BOUND:
                     null_sc = beta
-                return null_sc
+                if modern and depth >= 10:
+                    ver_sc = _negamax(st, depth - 1 - null_r, beta - 1, beta, ply, False, False)
+                    if st.timed_out:
+                        return 0
+                    if ver_sc >= beta:
+                        return null_sc
+                else:
+                    return null_sc
+
+    # ProbCut (modern search)
+    cdef uint32_t pc_moves[256]
+    cdef int pc_scores[256]
+    cdef int pc_n, pc_i, pc_sc, prob_beta
+    cdef uint32_t pc_m
+    if (
+        modern
+        and not root_node
+        and not pv_node
+        and not in_ck
+        and excluded == MOVE_NONE
+        and depth >= 5
+        and beta > -MATE_BOUND
+        and beta < MATE_BOUND
+    ):
+        prob_beta = beta + 180
+        if eval_score < prob_beta and prob_beta < MATE_BOUND and not (tt_hit and tt_depth >= depth - 3 and tt_score < prob_beta):
+            pc_n = generate_pseudo_tactical(&st.pos, pc_moves)
+            _score_moves(st, pc_moves, pc_scores, pc_n, MOVE_NONE, ply, True)
+            for pc_i in range(pc_n):
+                _pick_best(pc_moves, pc_scores, pc_n, pc_i)
+                if pc_scores[pc_i] < 1000000:
+                    break
+                pc_m = pc_moves[pc_i]
+                if not see_ge(&st.pos, pc_m, prob_beta - eval_score):
+                    continue
+                if not make_move(&st.pos, pc_m):
+                    continue
+                st.prev_move[ply + 1] = pc_m
+                st.prev_piece[ply + 1] = move_piece(pc_m)
+                st.excluded_move[ply + 1] = MOVE_NONE
+                pc_sc = -_qsearch(st, -prob_beta, -prob_beta + 1, ply + 1, 0)
+                if pc_sc >= prob_beta and not st.timed_out:
+                    pc_sc = -_negamax(st, depth - 4, -prob_beta, -prob_beta + 1, ply + 1, True, not cut_node)
+                unmake_move(&st.pos, pc_m)
+                if st.timed_out:
+                    return 0
+                if pc_sc >= prob_beta:
+                    tt_store(st.tt, st.pos.hash, pc_m, score_to_tt(pc_sc, ply), depth - 3, BOUND_LOWER)
+                    return pc_sc
 
     # Internal Iterative Reduction (IIR)
-    if depth >= 4 and tt_move == MOVE_NONE:
+    if depth >= 4 and (tt_move == MOVE_NONE or (modern and tt_depth == 0)) and excluded == MOVE_NONE:
         depth -= 1
 
     # Move generation & ordering
@@ -495,60 +738,179 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
     cdef int legal_count = 0
     cdef uint32_t quiets[64]
     cdef int n_quiets = 0
-    cdef int i, j, sc, new_depth, ext, r, lmp_limit, bonus, hist_adj
-    cdef uint32_t m, qm
-    cdef bint is_tactical, gives_check, is_killer
+    cdef uint32_t tacticals[64]
+    cdef int n_tacticals = 0
+    cdef int i, j, sc, new_depth, ext, r, lmp_limit, bonus, hist_adj, s_beta, s_depth, s_sc
+    cdef uint32_t m, qm, cm = MOVE_NONE
+    cdef bint is_tactical, gives_check, is_killer, pot_chk, in_kzone, is_passed_push
     cdef int prev_p = st.prev_piece[ply] if ply > 0 else NO_PIECE
     cdef int prev_to = move_to(st.prev_move[ply]) if (ply > 0 and st.prev_move[ply] != MOVE_NONE) else -1
+    cdef int prev2_p = st.prev_piece[ply - 1] if ply > 1 else NO_PIECE
+    cdef int prev2_to = move_to(st.prev_move[ply - 1]) if (ply > 1 and st.prev_move[ply - 1] != MOVE_NONE) else -1
+    if prev_to >= 0 and prev_p < 6:
+        cm = st.countermoves[prev_p][prev_to]
+    cdef uint64_t opp_kbb = st.pos.pieces[st.pos.side ^ 1][KING]
+    cdef int opp_ksq = lsb64(opp_kbb) if opp_kbb else 0
+    cdef uint64_t opp_kzone = KING_ATTACKS[opp_ksq] | (1ULL << opp_ksq)
+    if st.pos.side == WHITE and (opp_ksq >> 3) > 0:
+        opp_kzone |= KING_ATTACKS[opp_ksq - 8]
+    elif st.pos.side == BLACK and (opp_ksq >> 3) < 7:
+        opp_kzone |= KING_ATTACKS[opp_ksq + 8]
+    cdef uint64_t all_occ = st.pos.all_occ
+    cdef uint64_t dc_blockers = (
+        _dc_blockers(&st.pos, opp_ksq, all_occ)
+        if (modern and not root_node and not pv_node and not in_ck and depth <= 6)
+        else 0ULL
+    )
+    cdef int cap_p, mv_p, mv_to, q_hist, target_err, old_c, new_c, corr_w
+    cdef uint64_t mv_start_nodes = 0
+    cdef bint tt_capture = (tt_move != MOVE_NONE and move_is_tactical(tt_move))
 
     for i in range(n):
         _pick_best(moves, scores, n, i)
         m = moves[i]
+        if m == excluded:
+            continue
         is_tactical = move_is_tactical(m)
         is_killer = (m == st.killers[ply][0] or m == st.killers[ply][1])
+        in_kzone = ((1ULL << move_to(m)) & opp_kzone) != 0
+        is_passed_push = _is_advanced_passed_push(&st.pos, m) if not is_tactical else False
 
         # Quiet move pruning & shallow SEE capture pruning when >= 1 legal move already searched
         if not root_node and not pv_node and not in_ck and legal_count > 0 and best_score > -MATE_BOUND:
-            if not is_tactical:
-                if depth <= 4:
-                    lmp_limit = (3 + depth * depth) // (1 if improving else 2)
-                    if legal_count >= lmp_limit:
+            if modern:
+                pot_chk = _is_exact_check(&st.pos, m, opp_ksq, all_occ, dc_blockers)
+                if not pot_chk and not is_passed_push:
+                    if not is_tactical:
+                        if depth <= 4:
+                            lmp_limit = (3 + depth * depth) // (1 if improving else 2)
+                            if legal_count >= lmp_limit:
+                                continue
+                        if depth <= 6 and eval_score + 105 * depth <= alpha:
+                            continue
+                        if depth <= 6 and not see_ge(&st.pos, m, -20 * depth * depth):
+                            continue
+                        if depth <= 3 and not is_killer and m != cm:
+                            mv_p = move_piece(m)
+                            mv_to = move_to(m)
+                            q_hist = st.history[st.pos.side][move_from(m)][mv_to]
+                            if prev_to >= 0 and prev_p < 6:
+                                q_hist += st.conthist[prev_p][prev_to][mv_p][mv_to]
+                            if prev2_to >= 0 and prev2_p < 6:
+                                q_hist += st.conthist2[prev2_p][prev2_to][mv_p][mv_to]
+                            if q_hist < -3000 * depth:
+                                continue
+                    elif depth <= 4 and move_promo(m) == NO_PIECE:
+                        if in_kzone:
+                            if not see_ge(&st.pos, m, -250):
+                                continue
+                        elif not see_ge(&st.pos, m, -80 * depth):
+                            continue
+            else:
+                if not is_tactical:
+                    if depth <= 4:
+                        lmp_limit = (3 + depth * depth) // (1 if improving else 2)
+                        if legal_count >= lmp_limit:
+                            continue
+                    if depth <= 6 and eval_score + 110 * depth <= alpha:
                         continue
-                if depth <= 6 and eval_score + 110 * depth <= alpha:
-                    continue
-            elif depth <= 4 and move_promo(m) == NO_PIECE and not see_ge(&st.pos, m, -80 * depth):
-                continue
+                elif depth <= 4 and move_promo(m) == NO_PIECE:
+                    if not see_ge(&st.pos, m, -80 * depth):
+                        continue
+
+        # Singular extension probe on TT move
+        ext = 0
+        if (
+            modern
+            and not root_node
+            and m == tt_move
+            and excluded == MOVE_NONE
+            and depth >= 8
+            and tt_depth >= depth - 3
+            and (tt_bound == BOUND_LOWER or tt_bound == BOUND_EXACT)
+            and tt_score > -MATE_BOUND
+            and tt_score < MATE_BOUND
+            and ply < MAX_PLY - 4
+        ):
+            s_beta = tt_score - 2 * depth
+            s_depth = (depth - 1) // 2
+            st.excluded_move[ply] = m
+            s_sc = _negamax(st, s_depth, s_beta - 1, s_beta, ply, False, cut_node)
+            st.excluded_move[ply] = MOVE_NONE
+            if st.timed_out:
+                return 0
+            if s_sc < s_beta:
+                if not pv_node and s_sc < s_beta - 25 and ply < MAX_PLY - 8:
+                    ext = 2
+                else:
+                    ext = 1
+            elif s_beta >= beta:
+                return s_beta
+            elif tt_score >= beta:
+                ext = -1
 
         if not make_move(&st.pos, m):
             continue
         legal_count += 1
         gives_check = in_check(&st.pos)
 
-        ext = 1 if (in_ck and ply < MAX_PLY - 4) else 0
+        if ext == 0 and ply < MAX_PLY - 4 and in_ck:
+            ext = 1
         new_depth = depth - 1 + ext
 
         st.prev_move[ply + 1] = m
         st.prev_piece[ply + 1] = move_piece(m)
+        st.excluded_move[ply + 1] = MOVE_NONE
+        if root_node:
+            mv_start_nodes = st.nodes
 
         if legal_count == 1:
-            sc = -_negamax(st, new_depth, -beta, -alpha, ply + 1, True)
+            sc = -_negamax(st, new_depth, -beta, -alpha, ply + 1, True, False if pv_node else (not cut_node))
         else:
-            # Late Move Reductions (LMR) with history modulation
+            # Late Move Reductions (LMR) with history and tactical modulation
             r = 0
             if depth >= 3 and legal_count >= 2 and not in_ck and not gives_check and (not is_tactical or scores[i] < 0):
                 r = LMR_TABLE[depth if depth < 64 else 63][legal_count if legal_count < 64 else 63]
                 if pv_node:
                     r -= 1
-                if improving:
-                    r -= 1
-                if is_killer:
-                    r -= 1
+                if modern:
+                    if not improving:
+                        r += 1
+                    if cut_node and not pv_node:
+                        r += 1
+                    if tt_capture:
+                        r += 1
+                    if is_killer:
+                        r -= 1
+                    if m == cm:
+                        r -= 1
+                    if is_passed_push:
+                        r -= 1
+                else:
+                    if improving:
+                        r -= 1
+                    if is_killer:
+                        r -= 1
                 if not is_tactical:
-                    hist_adj = st.history[st.pos.side ^ 1][move_from(m)][move_to(m)] // 5000
-                    if hist_adj > 1:
-                        hist_adj = 1
-                    elif hist_adj < -1:
-                        hist_adj = -1
+                    if modern:
+                        mv_p = move_piece(m)
+                        mv_to = move_to(m)
+                        q_hist = st.history[st.pos.side ^ 1][move_from(m)][mv_to]
+                        if prev_to >= 0 and prev_p < 6:
+                            q_hist += st.conthist[prev_p][prev_to][mv_p][mv_to]
+                        if prev2_to >= 0 and prev2_p < 6:
+                            q_hist += st.conthist2[prev2_p][prev2_to][mv_p][mv_to]
+                        hist_adj = q_hist // 6000
+                        if hist_adj > 2:
+                            hist_adj = 2
+                        elif hist_adj < -2:
+                            hist_adj = -2
+                    else:
+                        hist_adj = st.history[st.pos.side ^ 1][move_from(m)][move_to(m)] // 5000
+                        if hist_adj > 1:
+                            hist_adj = 1
+                        elif hist_adj < -1:
+                            hist_adj = -1
                     r -= hist_adj
                 if r < 0:
                     r = 0
@@ -557,11 +919,11 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
                 if r < 0:
                     r = 0
 
-            sc = -_negamax(st, new_depth - r, -alpha - 1, -alpha, ply + 1, True)
+            sc = -_negamax(st, new_depth - r, -alpha - 1, -alpha, ply + 1, True, True)
             if sc > alpha and r > 0 and not st.timed_out:
-                sc = -_negamax(st, new_depth, -alpha - 1, -alpha, ply + 1, True)
+                sc = -_negamax(st, new_depth, -alpha - 1, -alpha, ply + 1, True, not cut_node)
             if sc > alpha and (pv_node or (root_node and sc < beta)) and not st.timed_out:
-                sc = -_negamax(st, new_depth, -beta, -alpha, ply + 1, True)
+                sc = -_negamax(st, new_depth, -beta, -alpha, ply + 1, True, False)
 
         unmake_move(&st.pos, m)
 
@@ -571,10 +933,15 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
         if not is_tactical and n_quiets < 64:
             quiets[n_quiets] = m
             n_quiets += 1
+        elif is_tactical and n_tacticals < 64:
+            tacticals[n_tacticals] = m
+            n_tacticals += 1
 
         if sc > best_score:
             best_score = sc
             best_move = m
+            if root_node:
+                st.root_best_nodes = st.nodes - mv_start_nodes
             if sc > alpha:
                 alpha = sc
                 st.pv_table[ply][0] = m
@@ -583,6 +950,14 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
                 st.pv_len[ply] = 1 + st.pv_len[ply + 1]
 
                 if alpha >= beta:
+                    if modern:
+                        bonus = 300 * depth - 250
+                        if bonus < 16:
+                            bonus = 16
+                        elif bonus > 2000:
+                            bonus = 2000
+                    else:
+                        bonus = depth * depth
                     if not is_tactical:
                         # Update killer moves
                         if st.killers[ply][0] != m:
@@ -591,26 +966,88 @@ cdef int _negamax(SearchState* st, int depth, int alpha, int beta, int ply, bint
                         # Update countermove
                         if prev_to >= 0 and prev_p < 6:
                             st.countermoves[prev_p][prev_to] = m
-                        # Update history & continuation history
-                        bonus = depth * depth
-                        _update_hist(&st.history[st.pos.side][move_from(m)][move_to(m)], bonus)
-                        if prev_to >= 0 and prev_p < 6:
-                            _update_hist(&st.conthist[prev_p][prev_to][move_piece(m)][move_to(m)], bonus)
-                        for j in range(n_quiets - 1):
-                            qm = quiets[j]
-                            _update_hist(&st.history[st.pos.side][move_from(qm)][move_to(qm)], -bonus)
+                        # Update history & continuation histories
+                        if modern:
+                            _update_hist_modern(&st.history[st.pos.side][move_from(m)][move_to(m)], bonus)
                             if prev_to >= 0 and prev_p < 6:
-                                _update_hist(&st.conthist[prev_p][prev_to][move_piece(qm)][move_to(qm)], -bonus)
+                                _update_hist_modern(&st.conthist[prev_p][prev_to][move_piece(m)][move_to(m)], bonus)
+                            if prev2_to >= 0 and prev2_p < 6:
+                                _update_hist_modern(&st.conthist2[prev2_p][prev2_to][move_piece(m)][move_to(m)], bonus)
+                            for j in range(n_quiets - 1):
+                                qm = quiets[j]
+                                _update_hist_modern(&st.history[st.pos.side][move_from(qm)][move_to(qm)], -bonus)
+                                if prev_to >= 0 and prev_p < 6:
+                                    _update_hist_modern(&st.conthist[prev_p][prev_to][move_piece(qm)][move_to(qm)], -bonus)
+                                if prev2_to >= 0 and prev2_p < 6:
+                                    _update_hist_modern(&st.conthist2[prev2_p][prev2_to][move_piece(qm)][move_to(qm)], -bonus)
+                        else:
+                            _update_hist(&st.history[st.pos.side][move_from(m)][move_to(m)], bonus)
+                            if prev_to >= 0 and prev_p < 6:
+                                _update_hist(&st.conthist[prev_p][prev_to][move_piece(m)][move_to(m)], bonus)
+                            for j in range(n_quiets - 1):
+                                qm = quiets[j]
+                                _update_hist(&st.history[st.pos.side][move_from(qm)][move_to(qm)], -bonus)
+                                if prev_to >= 0 and prev_p < 6:
+                                    _update_hist(&st.conthist[prev_p][prev_to][move_piece(qm)][move_to(qm)], -bonus)
+                    elif modern:
+                        cap_p = move_captured(m)
+                        if cap_p < 6:
+                            _update_hist_modern(&st.caphist[move_piece(m)][move_to(m)][cap_p], bonus)
+                        for j in range(n_tacticals - 1):
+                            qm = tacticals[j]
+                            cap_p = move_captured(qm)
+                            if cap_p < 6:
+                                _update_hist_modern(&st.caphist[move_piece(qm)][move_to(qm)][cap_p], -bonus)
                     break
 
     if legal_count == 0:
+        if excluded != MOVE_NONE:
+            return alpha
         return -MATE_SCORE + ply if in_ck else 0
 
     if st.pos.halfmove >= 100 and not root_node:
         return _draw_score(st)
 
-    cdef int bound = BOUND_EXACT if best_score > orig_alpha and best_score < beta else (BOUND_LOWER if best_score >= beta else BOUND_UPPER)
-    tt_store(st.tt, st.pos.hash, best_move, score_to_tt(best_score, ply), depth, bound)
+    cdef int bound
+    if excluded == MOVE_NONE:
+        bound = BOUND_EXACT if best_score > orig_alpha and best_score < beta else (BOUND_LOWER if best_score >= beta else BOUND_UPPER)
+        tt_store(st.tt, st.pos.hash, best_move, score_to_tt(best_score, ply), depth, bound)
+        if (
+            use_corr
+            and not in_ck
+            and best_score > -MATE_BOUND
+            and best_score < MATE_BOUND
+            and (best_move == MOVE_NONE or not move_is_tactical(best_move))
+            and not (bound == BOUND_LOWER and best_score <= eval_score)
+            and not (bound == BOUND_UPPER and best_score >= eval_score)
+        ):
+            target_err = best_score - uncorr_eval
+            if target_err > 256:
+                target_err = 256
+            elif target_err < -256:
+                target_err = -256
+            corr_w = depth if depth < 16 else 16
+            old_c = st.pawn_corr[st.pos.side][corr_idx]
+            new_c = (old_c * (256 - corr_w) + target_err * 32 * corr_w) // 256
+            if new_c > 4096:
+                new_c = 4096
+            elif new_c < -4096:
+                new_c = -4096
+            st.pawn_corr[st.pos.side][corr_idx] = <int16_t>new_c
+            old_c = st.np_corr[st.pos.side][0][npw_idx]
+            new_c = (old_c * (256 - corr_w) + target_err * 32 * corr_w) // 256
+            if new_c > 4096:
+                new_c = 4096
+            elif new_c < -4096:
+                new_c = -4096
+            st.np_corr[st.pos.side][0][npw_idx] = <int16_t>new_c
+            old_c = st.np_corr[st.pos.side][1][npb_idx]
+            new_c = (old_c * (256 - corr_w) + target_err * 32 * corr_w) // 256
+            if new_c > 4096:
+                new_c = 4096
+            elif new_c < -4096:
+                new_c = -4096
+            st.np_corr[st.pos.side][1][npb_idx] = <int16_t>new_c
     return best_score
 
 
@@ -620,6 +1057,17 @@ cdef inline void _update_hist(int* entry, int delta) noexcept nogil:
         clamped = 400
     elif clamped < -400:
         clamped = -400
+    cdef int cur = entry[0]
+    cdef int abs_c = clamped if clamped >= 0 else -clamped
+    entry[0] = cur + clamped - (cur * abs_c) // 16384
+
+
+cdef inline void _update_hist_modern(int* entry, int delta) noexcept nogil:
+    cdef int clamped = delta
+    if clamped > 2000:
+        clamped = 2000
+    elif clamped < -2000:
+        clamped = -2000
     cdef int cur = entry[0]
     cdef int abs_c = clamped if clamped >= 0 else -clamped
     entry[0] = cur + clamped - (cur * abs_c) // 16384
@@ -640,6 +1088,7 @@ cdef void _worker_search(SearchState* st, int max_depth) noexcept nogil:
     if start_d > max_depth:
         start_d = max_depth
 
+    cdef bint modern_asp = st.eval_params.modern_search > 0
     for d in range(1, max_depth + 1):
         if st.thread_id > 0 and d > 1 and ((d + st.thread_id) & 1) == 0 and d < max_depth:
             continue
@@ -647,13 +1096,37 @@ cdef void _worker_search(SearchState* st, int max_depth) noexcept nogil:
         if d < 4 or st.best_score >= MATE_BOUND or st.best_score <= -MATE_BOUND:
             alpha = -INF_SCORE
             beta = INF_SCORE
-            sc = _negamax(st, d, alpha, beta, 0, True)
+            sc = _negamax(st, d, alpha, beta, 0, True, False)
+        elif modern_asp:
+            delta = 14
+            alpha = st.best_score - delta
+            beta = st.best_score + delta
+            while True:
+                sc = _negamax(st, d, alpha, beta, 0, True, False)
+                if st.timed_out:
+                    break
+                if sc <= alpha:
+                    beta = (alpha + beta) // 2
+                    alpha = sc - delta
+                    if alpha < -INF_SCORE:
+                        alpha = -INF_SCORE
+                    delta = delta + delta // 2 + 5
+                elif sc >= beta:
+                    beta = sc + delta
+                    if beta > INF_SCORE:
+                        beta = INF_SCORE
+                    delta = delta + delta // 2 + 5
+                else:
+                    break
+                if delta > 1000:
+                    alpha = -INF_SCORE
+                    beta = INF_SCORE
         else:
             delta = 25
             alpha = st.best_score - delta
             beta = st.best_score + delta
             while True:
-                sc = _negamax(st, d, alpha, beta, 0, True)
+                sc = _negamax(st, d, alpha, beta, 0, True, False)
                 if st.timed_out:
                     break
                 if sc <= alpha:
@@ -702,6 +1175,9 @@ cdef void _prep_worker_state(
     st.seldepth = 0
     st.best_move = MOVE_NONE
     st.best_score = 0
+    st.second_best_move = MOVE_NONE
+    st.second_best_score = 0
+    st.root_best_nodes = 0
     st.thread_id = thread_id
     st.timed_out = False
     memset(st.killers, 0, sizeof(st.killers))
@@ -709,10 +1185,180 @@ cdef void _prep_worker_state(
     memset(st.pv_table, 0, sizeof(st.pv_table))
     memset(st.prev_move, 0, sizeof(st.prev_move))
     memset(st.prev_piece, 0, sizeof(st.prev_piece))
+    memset(st.excluded_move, 0, sizeof(st.excluded_move))
     if clear_tables:
         memset(st.history, 0, sizeof(st.history))
         memset(st.countermoves, 0, sizeof(st.countermoves))
         memset(st.conthist, 0, sizeof(st.conthist))
+        memset(st.conthist2, 0, sizeof(st.conthist2))
+        memset(st.pawn_corr, 0, sizeof(st.pawn_corr))
+        memset(st.np_corr, 0, sizeof(st.np_corr))
+        memset(st.caphist, 0, sizeof(st.caphist))
+
+
+cdef uint32_t _select_practical_root_move(
+    SearchState* st, int completed_depth, int best_score, uint32_t current_best
+) noexcept nogil:
+    cdef int trap_cap = st.eval_params.trap_margin
+    cdef int comp_cap = st.eval_params.anti_simplify
+    if (trap_cap <= 0 and comp_cap <= 0) or completed_depth < 6 or st.timed_out:
+        return current_best
+    if best_score < -180 or best_score > 180 or current_best == MOVE_NONE:
+        return current_best
+    if st.node_limit > 0 and st.nodes >= st.node_limit:
+        return current_best
+    if st.nodes > 0 and st.root_best_nodes * 100 >= st.nodes * 70:
+        return current_best
+
+    cdef int phase = (
+        popcount64(st.pos.pieces[WHITE][KNIGHT] | st.pos.pieces[BLACK][KNIGHT])
+        + popcount64(st.pos.pieces[WHITE][BISHOP] | st.pos.pieces[BLACK][BISHOP])
+        + 2 * popcount64(st.pos.pieces[WHITE][ROOK] | st.pos.pieces[BLACK][ROOK])
+        + 4 * popcount64(st.pos.pieces[WHITE][QUEEN] | st.pos.pieces[BLACK][QUEEN])
+    )
+    if phase < 14:
+        return current_best
+
+    cdef uint32_t legal[256]
+    cdef int n_legal = generate_legal_moves(&st.pos, legal)
+    if n_legal < 2:
+        return current_best
+
+    cdef int scores[256]
+    _score_moves(st, legal, scores, n_legal, current_best, 0, False)
+
+    cdef int max_conc = trap_cap if trap_cap > comp_cap else comp_cap
+    cdef int d_probe = completed_depth - 2
+    if d_probe < 4:
+        d_probe = 4
+    if d_probe > 8:
+        d_probe = 8
+
+    cdef int k_limit = 3 if n_legal > 3 else n_legal
+    cdef uint32_t cand_moves[3]
+    cdef uint32_t cand_r1[3]
+    cdef int cand_scores[3]
+    cdef int i, sc, best_cand_sc = -INF_SCORE
+    cdef uint32_t m
+
+    for i in range(k_limit):
+        _pick_best(legal, scores, n_legal, i)
+        m = legal[i]
+        cand_moves[i] = m
+        cand_r1[i] = MOVE_NONE
+        if not make_move(&st.pos, m):
+            cand_scores[i] = -INF_SCORE
+            continue
+        st.prev_move[1] = m
+        st.prev_piece[1] = move_piece(m)
+        st.excluded_move[1] = MOVE_NONE
+        st.pv_len[1] = 0
+        sc = -_negamax(st, d_probe - 1, -INF_SCORE, INF_SCORE, 1, True, False)
+        cand_r1[i] = st.pv_table[1][0] if st.pv_len[1] > 0 else MOVE_NONE
+        unmake_move(&st.pos, m)
+        if st.timed_out:
+            return current_best
+        cand_scores[i] = sc
+        if sc > best_cand_sc:
+            best_cand_sc = sc
+
+    if best_cand_sc < -190 or best_cand_sc > 190:
+        return current_best
+
+    cdef uint32_t chosen = current_best
+    cdef uint32_t chosen_r1 = cand_r1[0]
+    cdef int best_eff = -INF_SCORE
+    cdef int best_tie = -INF_SCORE
+    cdef int s1, s2, s_sh, s_sh_true, cliff, trap_bonus, comp_bonus, eff_sc, np_cnt, thresh, opp_sc
+    cdef uint32_t r1, r_sh
+    cdef bint pushed_r1
+
+    for i in range(k_limit):
+        m = cand_moves[i]
+        sc = cand_scores[i]
+        if sc < best_cand_sc - max_conc:
+            continue
+        if not make_move(&st.pos, m):
+            continue
+        st.prev_move[1] = m
+        st.prev_piece[1] = move_piece(m)
+        st.excluded_move[1] = MOVE_NONE
+
+        trap_bonus = 0
+        r1 = cand_r1[i]
+        s1 = -sc
+        if trap_cap > 0 and r1 != MOVE_NONE:
+            st.excluded_move[1] = r1
+            s2 = _negamax(st, d_probe - 1, -INF_SCORE, INF_SCORE, 1, True, False)
+            st.excluded_move[1] = MOVE_NONE
+            if st.timed_out:
+                unmake_move(&st.pos, m)
+                return current_best
+            cliff = s1 - s2
+            if cliff >= 45:
+                trap_bonus += 16 if (cliff - 25) // 5 > 16 else (cliff - 25) // 5
+            if not move_is_tactical(r1):
+                trap_bonus += 5
+            st.pv_len[1] = 0
+            s_sh = _negamax(st, 2, -INF_SCORE, INF_SCORE, 1, True, False)
+            r_sh = st.pv_table[1][0] if st.pv_len[1] > 0 else MOVE_NONE
+            if st.timed_out:
+                unmake_move(&st.pos, m)
+                return current_best
+            if r_sh != MOVE_NONE and r_sh != r1:
+                if make_move(&st.pos, r_sh):
+                    st.prev_move[2] = r_sh
+                    st.prev_piece[2] = move_piece(r_sh)
+                    st.excluded_move[2] = MOVE_NONE
+                    s_sh_true = -_negamax(st, (d_probe - 2) if d_probe >= 4 else 2, -INF_SCORE, INF_SCORE, 2, True, False)
+                    unmake_move(&st.pos, r_sh)
+                    if st.timed_out:
+                        unmake_move(&st.pos, m)
+                        return current_best
+                    if s_sh_true <= s1 - 50:
+                        trap_bonus += 8
+            if trap_bonus > trap_cap:
+                trap_bonus = trap_cap
+
+        comp_bonus = 0
+        if comp_cap > 0:
+            pushed_r1 = False
+            if r1 != MOVE_NONE and make_move(&st.pos, r1):
+                pushed_r1 = True
+            np_cnt = popcount64(
+                st.pos.all_occ
+                & ~(st.pos.pieces[WHITE][PAWN] | st.pos.pieces[BLACK][PAWN] | st.pos.pieces[WHITE][KING] | st.pos.pieces[BLACK][KING])
+            )
+            if st.pos.pieces[WHITE][QUEEN] != 0 and st.pos.pieces[BLACK][QUEEN] != 0 and np_cnt >= 6:
+                comp_bonus = comp_cap
+            elif (st.pos.pieces[WHITE][QUEEN] != 0 or st.pos.pieces[BLACK][QUEEN] != 0) and np_cnt >= 6:
+                comp_bonus = comp_cap // 2
+            if pushed_r1:
+                unmake_move(&st.pos, r1)
+
+        unmake_move(&st.pos, m)
+        eff_sc = sc + trap_bonus + comp_bonus
+        if eff_sc > best_eff or (eff_sc == best_eff and sc > best_tie):
+            best_eff = eff_sc
+            best_tie = sc
+            chosen = m
+            chosen_r1 = r1
+
+    if chosen != current_best:
+        if not make_move(&st.pos, chosen):
+            return current_best
+        st.prev_move[1] = chosen
+        st.prev_piece[1] = move_piece(chosen)
+        st.excluded_move[1] = MOVE_NONE
+        thresh = best_score - max_conc
+        opp_sc = _negamax(st, completed_depth - 1, -thresh, -thresh + 1, 1, True, True)
+        unmake_move(&st.pos, chosen)
+        if st.timed_out or opp_sc >= -thresh + 1:
+            return current_best
+        st.second_best_move = chosen_r1
+        st.second_best_score = -opp_sc
+
+    return chosen
 
 
 cdef class Engine:
@@ -728,6 +1374,8 @@ cdef class Engine:
     cdef int64_t _ponder_soft_ms
     cdef int64_t _ponder_hard_ms
     cdef int64_t _ponder_hit_ms
+    cdef int64_t _ponder_start_ms
+    cdef int64_t _ponder_credit_ms
     cdef object _ponder_event
     cdef object _search_lock
     cdef SearchState* _states
@@ -745,6 +1393,8 @@ cdef class Engine:
         self._ponder_soft_ms = 0
         self._ponder_hard_ms = 0
         self._ponder_hit_ms = 0
+        self._ponder_start_ms = 0
+        self._ponder_credit_ms = 0
         self._ponder_event = threading.Event()
         self._search_lock = threading.Lock()
         self._states = NULL
@@ -841,6 +1491,8 @@ cdef class Engine:
             self._ponder_soft_ms = 0
             self._ponder_hard_ms = 0
             self._ponder_hit_ms = 0
+            self._ponder_start_ms = now_ms() if ponder else 0
+            self._ponder_credit_ms = 0
             self._ponder_event.clear()
             self._prepared = True
 
@@ -855,6 +1507,8 @@ cdef class Engine:
         cdef int t
         with self._search_lock:
             self._ponder_hit_ms = hit_t
+            if self.eval_params.adaptive_time > 0 and self._ponder_start_ms > 0 and hit_t > self._ponder_start_ms:
+                self._ponder_credit_ms = (hit_t - self._ponder_start_ms) // 2
             if self._states != NULL and self._ponder_hard_ms > 0:
                 for t in range(self._allocated_threads):
                     self._states[t].hard_deadline_ms = hit_t + self._ponder_hard_ms
@@ -862,7 +1516,7 @@ cdef class Engine:
             self._ponder_event.set()
 
     def _compute_time_limits(self, int movetime_ms, int wtime_ms, int btime_ms, int winc_ms, int binc_ms, int movestogo) -> tuple[int, int]:
-        cdef int rem, inc, usable, mtg, soft, hard
+        cdef int rem, inc, usable, mtg, soft, hard, phase
         if movetime_ms > 0:
             hard = max(10, movetime_ms - min(self.move_overhead_ms, movetime_ms // 4))
             return hard, hard
@@ -873,7 +1527,23 @@ cdef class Engine:
             return 0, 0
 
         usable = max(10, rem - self.move_overhead_ms)
-        mtg = movestogo if movestogo > 0 else 28
+        if movestogo > 0:
+            mtg = movestogo
+        elif self.eval_params.adaptive_time > 0:
+            phase = (
+                popcount64(self.pos.pieces[WHITE][KNIGHT] | self.pos.pieces[BLACK][KNIGHT])
+                + popcount64(self.pos.pieces[WHITE][BISHOP] | self.pos.pieces[BLACK][BISHOP])
+                + 2 * popcount64(self.pos.pieces[WHITE][ROOK] | self.pos.pieces[BLACK][ROOK])
+                + 4 * popcount64(self.pos.pieces[WHITE][QUEEN] | self.pos.pieces[BLACK][QUEEN])
+            )
+            if phase >= 20:
+                mtg = 38
+            elif phase >= 10:
+                mtg = 28
+            else:
+                mtg = 22
+        else:
+            mtg = 28
         soft = usable // mtg + (inc * 3) // 4
         hard = min(usable // 2, soft * 3)
         if soft > usable // 3:
@@ -985,6 +1655,8 @@ cdef class Engine:
                 self.stop_flag = 0
                 self.ponder_mode = 1 if ponder else 0
                 self._ponder_hit_ms = 0
+                self._ponder_start_ms = start_t if ponder else 0
+                self._ponder_credit_ms = 0
                 self._ponder_event.clear()
             if stop_event is not None and stop_event.is_set():
                 self.stop_flag = 1
@@ -1024,8 +1696,17 @@ cdef class Engine:
         cdef int final_seldepth = 0
         cdef uint32_t final_pv[256]
         cdef int final_pv_len = 0
-        cdef int64_t elapsed, soft_adj
+        cdef int64_t elapsed, soft_adj, floor_ms, elapsed_now
         cdef uint64_t total_nodes
+        cdef uint32_t prac_mv = MOVE_NONE
+        cdef int best_frac
+        cdef int root_phase = (
+            popcount64(self.pos.pieces[WHITE][KNIGHT] | self.pos.pieces[BLACK][KNIGHT])
+            + popcount64(self.pos.pieces[WHITE][BISHOP] | self.pos.pieces[BLACK][BISHOP])
+            + 2 * popcount64(self.pos.pieces[WHITE][ROOK] | self.pos.pieces[BLACK][ROOK])
+            + 4 * popcount64(self.pos.pieces[WHITE][QUEEN] | self.pos.pieces[BLACK][QUEEN])
+        )
+        cdef bint has_prac = (self.eval_params.trap_margin > 0 and root_phase >= 14)
 
         try:
             for d in range(1, max_d + 1):
@@ -1036,25 +1717,76 @@ cdef class Engine:
                     eff_start = self._ponder_hit_ms if self._ponder_hit_ms > 0 else start_t
                     soft_adj = soft_ms
                     if is_timed_clock:
-                        if stable_iters >= 4:
-                            soft_adj = (soft_ms * 65) // 100
-                        if d > 2 and sc < prev_best_sc - 35:
-                            soft_adj = (soft_ms * 150) // 100
-                        if hard_ms > 0 and soft_adj > hard_ms:
-                            soft_adj = hard_ms
+                        if self.eval_params.adaptive_time > 0:
+                            if self._ponder_credit_ms > 0:
+                                floor_ms = max(150, soft_adj // 4)
+                                if soft_adj > floor_ms:
+                                    soft_adj = max(floor_ms, soft_adj - self._ponder_credit_ms)
+                            if d >= 5 and stable_iters >= 4 and sc >= prev_best_sc - 15:
+                                soft_adj = (soft_adj * 55) // 100
+                            elif stable_iters >= 2 and sc >= prev_best_sc - 15:
+                                soft_adj = (soft_adj * 75) // 100
+                            if d > 2 and sc < prev_best_sc - 30:
+                                soft_adj = (soft_adj * 165) // 100
+                            elif d > 4 and stable_iters == 0:
+                                soft_adj = (soft_adj * 130) // 100
+                            if d >= 5 and main_st.nodes > 0:
+                                best_frac = <int>((main_st.root_best_nodes * 100) // main_st.nodes)
+                                if best_frac >= 80 and stable_iters >= 2:
+                                    soft_adj = (soft_adj * 75) // 100
+                                elif best_frac <= 38 and d >= 6:
+                                    soft_adj = (soft_adj * 135) // 100
+                            if hard_ms > 0 and soft_adj > hard_ms:
+                                soft_adj = hard_ms
+                            elapsed_now = now_ms() - eff_start
+                            if d >= 5 and stable_iters >= 2 and sc >= prev_best_sc - 15 and elapsed_now >= (soft_adj * 60) // 100:
+                                break
+                        else:
+                            if stable_iters >= 4:
+                                soft_adj = (soft_ms * 65) // 100
+                            if d > 2 and sc < prev_best_sc - 35:
+                                soft_adj = (soft_ms * 150) // 100
+                            if hard_ms > 0 and soft_adj > hard_ms:
+                                soft_adj = hard_ms
+                    if has_prac and d >= 6 and is_timed_clock and -180 <= final_score <= 180 and now_ms() >= eff_start + (soft_adj * 95) // 100:
+                        break
                     if now_ms() >= eff_start + soft_adj:
                         break
 
                 main_st.seldepth = 0
                 with nogil:
                     if d < 4 or main_st.best_score >= MATE_BOUND or main_st.best_score <= -MATE_BOUND:
-                        sc = _negamax(main_st, d, -INF_SCORE, INF_SCORE, 0, True)
+                        sc = _negamax(main_st, d, -INF_SCORE, INF_SCORE, 0, True, False)
+                    elif self.eval_params.modern_search > 0:
+                        delta = 14
+                        alpha = main_st.best_score - delta
+                        beta = main_st.best_score + delta
+                        while True:
+                            sc = _negamax(main_st, d, alpha, beta, 0, True, False)
+                            if main_st.timed_out:
+                                break
+                            if sc <= alpha:
+                                beta = (alpha + beta) // 2
+                                alpha = sc - delta
+                                if alpha < -INF_SCORE:
+                                    alpha = -INF_SCORE
+                                delta = delta + delta // 2 + 5
+                            elif sc >= beta:
+                                beta = sc + delta
+                                if beta > INF_SCORE:
+                                    beta = INF_SCORE
+                                delta = delta + delta // 2 + 5
+                            else:
+                                break
+                            if delta > 1000:
+                                alpha = -INF_SCORE
+                                beta = INF_SCORE
                     else:
                         delta = 25
                         alpha = main_st.best_score - delta
                         beta = main_st.best_score + delta
                         while True:
-                            sc = _negamax(main_st, d, alpha, beta, 0, True)
+                            sc = _negamax(main_st, d, alpha, beta, 0, True, False)
                             if main_st.timed_out:
                                 break
                             if sc <= alpha:
@@ -1113,6 +1845,41 @@ cdef class Engine:
                 mate_val = _score_to_mate(final_score)
                 if self.ponder_mode == 0 and mate_val is not None and d >= abs(mate_val) * 2 + 2 and is_timed_clock:
                     break
+
+            # Optional practical trap / anti-simplification root refinement
+            if (
+                has_prac
+                and completed_depth >= 6
+                and not main_st.timed_out
+                and self.stop_flag == 0
+            ):
+                with nogil:
+                    prac_mv = _select_practical_root_move(main_st, completed_depth, final_score, main_st.best_move)
+                if prac_mv != MOVE_NONE and prac_mv != main_st.best_move:
+                    main_st.best_move = prac_mv
+                    final_pv[0] = prac_mv
+                    if main_st.second_best_move != MOVE_NONE:
+                        final_pv[1] = main_st.second_best_move
+                        final_pv_len = 2
+                    else:
+                        final_pv_len = 1
+                    if info_cb is not None:
+                        elapsed = max(1, now_ms() - start_t)
+                        total_nodes = 0
+                        for t in range(n_threads):
+                            total_nodes += states[t].nodes
+                        pv_list = [move_to_uci(final_pv[t]) for t in range(final_pv_len)]
+                        mate_val = _score_to_mate(final_score)
+                        info_cb({
+                            "depth": completed_depth,
+                            "seldepth": final_seldepth,
+                            "score_cp": None if mate_val is not None else final_score,
+                            "mate_in": mate_val,
+                            "nodes": int(total_nodes),
+                            "nps": int((total_nodes * 1000) // <uint64_t>elapsed),
+                            "time_ms": int(elapsed),
+                            "pv": pv_list,
+                        })
 
             # If search finished max_d while still in ponder mode, hold until stop or ponderhit
             while self.ponder_mode != 0 and self.stop_flag == 0:
