@@ -1,0 +1,148 @@
+token: "REPLACE_WITH_CATFISH_LICHESS_BOT_TOKEN"
+url: "https://lichess.org/"
+
+engine:
+  dir: "/opt/cesso/.venv/bin"
+  name: "catfish-uci"
+  debug: false
+  working_dir: ""
+  protocol: "uci"
+  ponder: true
+  silence_stderr: false
+
+  polyglot:
+    enabled: false
+    book:
+      standard: []
+    min_weight: 1
+    selection: "weighted_random"
+    max_depth: 16
+    normalization: "none"
+
+  draw_or_resign:
+    resign_enabled: true
+    resign_score: -1000
+    resign_for_egtb_minus_two: true
+    resign_moves: 4
+    offer_draw_enabled: true
+    offer_draw_score: 0
+    offer_draw_for_egtb_zero: true
+    offer_draw_moves: 10
+    offer_draw_pieces: 8
+
+  online_moves:
+    max_out_of_book_moves: 8
+    max_retries: 2
+    chessdb_book:
+      enabled: false
+      min_time: 20
+      max_time: 10800
+      move_quality: "good"
+      min_depth: 20
+    lichess_cloud_analysis:
+      enabled: false
+      min_time: 20
+      max_time: 10800
+      move_quality: "best"
+      max_score_difference: 50
+      min_depth: 20
+      min_knodes: 0
+    lichess_opening_explorer:
+      enabled: false
+      min_time: 20
+      max_time: 10800
+      source: "masters"
+      player_name: ""
+      sort: "games_played"
+      min_games: 10
+    online_egtb:
+      enabled: true
+      min_time: 5
+      max_time: 10800
+      max_pieces: 7
+      source: "lichess"
+      move_quality: "best"
+
+  lichess_bot_tbs:
+    syzygy:
+      enabled: false
+      paths: []
+      max_pieces: 5
+      move_quality: "best"
+    gaviota:
+      enabled: false
+      paths: []
+      max_pieces: 5
+      min_dtm_to_consider_as_wdl_1: 120
+      move_quality: "best"
+
+  uci_options:
+    Move Overhead: 100
+    Threads: 1
+    Hash: 128
+    CatfishRisk: "chaos_gambler"
+    UseSmallNet: true
+    UseVolatilitySearch: true
+    UseRiskInversion: true
+    UseQuietIntuition: false
+    UseTwoMind: false
+
+abort_time: 30
+fake_think_time: false
+rate_limiting_delay: 0
+move_overhead: 1000
+max_takebacks_accepted: 0
+quit_after_all_games_finish: false
+
+correspondence:
+  move_time: 60
+  checkin_period: 300
+  disconnect_time: 150
+  ponder: false
+
+challenge:
+  concurrency: 1
+  sort_by: "best"
+  preference: "none"
+  accept_bot: true
+  only_bot: false
+  max_increment: 3
+  min_increment: 2
+  max_base: 300
+  min_base: 180
+  max_days: 14
+  min_days: 1
+  variants:
+    - standard
+  time_controls:
+    - blitz
+  modes:
+    - casual
+    - rated
+  bullet_requires_increment: false
+  max_simultaneous_games_per_user: 5
+
+greeting:
+  hello: "Hi! I'm {me}, Catfish — an adversarial multi-head NNUE engine in Python/Cython. Good luck!"
+  goodbye: "Good game!"
+  hello_spectators: "Hi! Watching {me} (Catfish multi-head NNUE engine)."
+  goodbye_spectators: "Thanks for watching!"
+
+matchmaking:
+  allow_matchmaking: false
+  allow_during_games: false
+  challenge_variant: "standard"
+  challenge_timeout: 5
+  challenge_initial_time: [180]
+  challenge_increment: [2]
+  challenge_days: [0]
+  overrides:
+    five_plus_three:
+      challenge_initial_time: [300]
+      challenge_increment: [3]
+  opponent_min_rating: 2200
+  opponent_max_rating: 2700
+  rating_preference: "none"
+  challenge_mode: "rated"
+  challenge_filter: "fine"
+  include_challenge_block_list: false

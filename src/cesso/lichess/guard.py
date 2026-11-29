@@ -23,8 +23,8 @@ def probe_local_lichess_processes() -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def probe_local_docker_containers() -> list[str]:
-    """Return running local Docker containers related to cesso or lichess-bot."""
+def probe_local_docker_containers(container_name: str | None = None) -> list[str]:
+    """Return running local Docker containers matching container_name or cesso/lichess."""
     proc = subprocess.run(
         ["docker", "ps", "--format", "{{.Names}} ({{.Status}})"],
         text=True,
@@ -32,6 +32,13 @@ def probe_local_docker_containers() -> list[str]:
     )
     if proc.returncode != 0:
         return []
+    if container_name:
+        target = container_name.lower()
+        return [
+            line.strip()
+            for line in proc.stdout.splitlines()
+            if line.strip() and line.split(" (", 1)[0].strip().lower() == target
+        ]
     return [
         line.strip()
         for line in proc.stdout.splitlines()
@@ -39,10 +46,10 @@ def probe_local_docker_containers() -> list[str]:
     ]
 
 
-def probe_hetzner_lichess_vms() -> list[dict[str, Any]]:
-    """Return any running Hetzner servers tagged managed-by=cesso,role=lichess."""
+def probe_hetzner_lichess_vms(role: str = "lichess") -> list[dict[str, Any]]:
+    """Return any running Hetzner servers tagged managed-by=cesso,role=<role>."""
     try:
-        return HetznerClient().list_managed_servers(role="lichess")
+        return HetznerClient().list_managed_servers(role=role)
     except Exception:
         return []
 
@@ -68,6 +75,8 @@ def check_no_duplicate_session(
     hetzner_servers: list[dict[str, Any]] | None = None,
     active_lichess_games: list[str] | None = None,
     token: str | None = None,
+    container_name: str | None = None,
+    hetzner_role: str = "lichess",
 ) -> None:
     """Abort if another local process, Docker container, Hetzner VM, or active game is running."""
     procs = probe_local_lichess_processes() if local_processes is None else local_processes
@@ -76,13 +85,18 @@ def check_no_duplicate_session(
             f"Refusing to launch: active local lichess-bot process detected: {procs}"
         )
 
-    containers = probe_local_docker_containers() if docker_containers is None else docker_containers
+    containers = probe_local_docker_containers(container_name) if docker_containers is None else docker_containers
+    if container_name and docker_containers is not None:
+        target = container_name.lower()
+        containers = [
+            c for c in containers if c.split(" (", 1)[0].strip().lower() == target
+        ]
     if containers:
         raise DuplicateBotSessionError(
             f"Refusing to launch: active local Docker container detected: {containers}"
         )
 
-    vms = probe_hetzner_lichess_vms() if hetzner_servers is None else hetzner_servers
+    vms = probe_hetzner_lichess_vms(role=hetzner_role) if hetzner_servers is None else hetzner_servers
     if vms:
         names = [v.get("name", "unknown") for v in vms]
         raise DuplicateBotSessionError(

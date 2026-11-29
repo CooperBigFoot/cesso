@@ -24,9 +24,14 @@ dev = [
 [project.scripts]
 cesso = "cesso.cli:main"
 cesso-uci = "cesso.uci:main"
+catfish = "catfish.cli:main"
+catfish-uci = "catfish.uci:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+catfish = ["weights/*.bin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

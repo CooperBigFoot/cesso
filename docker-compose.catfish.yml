@@ -1,0 +1,26 @@
+services:
+  catfish-lichess:
+    build:
+      context: .
+      dockerfile: Dockerfile.catfish
+    container_name: catfish-lichess-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      CESSO_TOKEN_ENV_VAR: CATFISH_LICHESS_BOT_TOKEN
+      CESSO_TEMPLATE_PATH: /opt/cesso/config/catfish-lichess-bot.yml.template
+      CESSO_ENGINE_NAME: catfish-uci
+      CESSO_INCLUDE_EVAL_PROFILE: "false"
+      CATFISH_RISK: ${CATFISH_RISK:-chaos_gambler}
+      CESSO_THREADS: ${CESSO_THREADS:-1}
+      CESSO_HASH: ${CESSO_HASH:-128}
+      CESSO_MOVE_OVERHEAD: ${CESSO_MOVE_OVERHEAD:-100}
+      CESSO_CONCURRENCY: ${CESSO_CONCURRENCY:-1}
+      CESSO_MATCHMAKING: ${CESSO_MATCHMAKING:-false}
+      CESSO_MIN_RATING: ${CESSO_MIN_RATING:-2200}
+      CESSO_MAX_RATING: ${CESSO_MAX_RATING:-2700}
+      CESSO_RATING_DIFF: ${CESSO_RATING_DIFF:-none}
+    volumes:
+      - ./data/openings:/opt/cesso/data/openings:ro
+      - ./data/tablebases:/opt/cesso/data/tablebases:ro

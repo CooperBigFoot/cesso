@@ -2,14 +2,18 @@
 
 ## Project Overview
 
-`cesso` is a fast, purely rule-based (zero neural networks) UCI chess engine written in Python + compiled Cython (`.pyx`/`.pxd`), paired with ephemeral Hetzner Cloud benchmarking tooling and Dockerized `lichess-bot` lifecycle control.
+This repository hosts two strictly separated chess engines in a unified Python 3.12 + Cython (`.pyx`/`.pxd`, `nogil`, `-O3`) stack:
+
+- **Vanguard (`cesso`):** Fast, purely rule-based (zero neural networks) UCI chess engine (`src/cesso/`), paired with ephemeral Hetzner Cloud benchmarking tooling and Dockerized `lichess-bot` lifecycle control.
+- **Catfish (`catfish`):** Separate adversarial multi-head Dual-NNUE neural chess engine (`src/catfish/`), reusing `cesso`'s tested bitboards/move generation (`attacks.pyx`, `position.pyx`) and parameterized Lichess/Docker isolation while keeping Vanguard untouched. Offline PyTorch CUDA training lives isolated under `training/` and exports compact quantized `.bin` weights (`src/catfish/weights/catfish-net.bin`) for zero-PyTorch CPU inference.
 
 ## Hard Constraints
 
-1. **Zero neural networks:** Evaluation (`src/cesso/engine/evaluation.pyx`) MUST remain 100% hardcoded and rule-based. Never add NNUE, trained weights, PyTorch/ONNX/TensorFlow, or ML inference.
+1. **Vanguard purity (zero neural networks):** Vanguard's evaluation (`src/cesso/engine/evaluation.pyx`) and all HCE profiles (`classic`, `sharp`, `asymmetric`, `storm`, `vanguard`, `vanguard-v2`, `default`) MUST remain 100% hardcoded and rule-based. Never add NNUE, trained weights, PyTorch/ONNX/TensorFlow, or ML inference to `cesso`, and never import `catfish` or ML dependencies from `cesso` or root `pyproject.toml`.
 2. **Python-ecosystem source only:** Never write handwritten `.c`, `.cpp`, `.h`, `.hpp`, or `.rs` source files, and never use `cdef extern from` inline C in Cython. Keep performance-critical engine loops in `.pyx`/`.pxd` compiled with `-O3`.
-3. **Never commit build or data artifacts:** `.c`, `.so`, `.venv/`, `.cesso/`, `.env`, `data/openings/*.bin`, and `data/tablebases/` are gitignored and must remain untracked.
-4. **Secrets hygiene:** Never commit `LICHESS_BOT_TOKEN` or SSH keys, and never read credentials from external checkouts (such as `/Users/nicolaslazaro/thirdparty/lichess-bot`).
+3. **Never commit build or data artifacts:** `.c`, `.so`, `.venv/`, `.cesso/`, `.env`, `data/openings/*.bin`, `data/tablebases/`, `.pt`, `.pth`, `.onnx`, `.nnue`, `.safetensors`, raw datasets, and temporary checkpoints are gitignored and must remain untracked. Only compact quantized Catfish inference weights under `src/catfish/weights/*.bin` may be tracked.
+4. **Secrets hygiene:** Never commit `LICHESS_BOT_TOKEN`, `CATFISH_LICHESS_BOT_TOKEN`, or SSH keys, and never read credentials from external checkouts (such as `/Users/nicolaslazaro/thirdparty/lichess-bot`).
+5. **UZH VM `nik` offline training guardrail:** Use `nik` (`ubuntu@172.23.211.16`) strictly for offline dataset prep, PyTorch GPU training, and sparring under `/data2/catfish/` (`<= 50 GB` hard ceiling). Never touch `/data` or sibling directories, and never run live Lichess hosting on `nik`.
 
 ## Local Setup & Testing
 
