@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vanguard Analysis</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <span class="title">Vanguard</span>
+          <span class="badge">vanguard-v2</span>
+        </div>
+        <div id="server-status" class="status-pill status-offline">
+          <span class="status-dot"></span>
+          <span id="server-status-text">Offline</span>
+        </div>
+      </header>
+
+      <section id="offline-banner" class="banner banner-offline hidden">
+        <div class="banner-title">Local Vanguard bridge not running</div>
+        <p class="banner-text">Start the local 127.0.0.1 bridge in your <code>cesso</code> checkout:</p>
+        <div class="command-row">
+          <code id="launch-command">uv run --no-sync python -m cesso analyze</code>
+          <button id="copy-command-btn" type="button" class="btn-small">Copy</button>
+        </div>
+        <button id="retry-health-btn" type="button" class="btn-small btn-secondary">Retry Connection</button>
+      </section>
+
+      <section id="paused-banner" class="banner banner-paused hidden">
+        <div class="banner-title">Analysis Paused</div>
+        <p id="paused-reason" class="banner-text"></p>
+      </section>
+
+      <main id="analysis-main" class="analysis-main">
+        <section class="eval-card">
+          <div class="eval-top">
+            <div id="eval-score" class="eval-score">0.00</div>
+            <div class="eval-meta">
+              <span id="eval-depth">Depth 0</span>
+              <span id="eval-stage" class="stage-tag">idle</span>
+            </div>
+          </div>
+          <div class="eval-bar-track" aria-label="Evaluation bar">
+            <div id="eval-bar-white" class="eval-bar-white" style="width: 50%"></div>
+          </div>
+        </section>
+
+        <section class="controls-card">
+          <label class="toggle-row">
+            <input id="arrow-toggle" type="checkbox" checked />
+            <span>Show #1 best-move arrow</span>
+          </label>
+          <div class="turn-row">
+            <span id="turn-indicator" class="turn-label">Turn: White</span>
+            <div class="segmented" role="group" aria-label="Side to move override">
+              <button type="button" class="seg-btn active" data-turn-mode="auto">Auto</button>
+              <button type="button" class="seg-btn" data-turn-mode="w">White</button>
+              <button type="button" class="seg-btn" data-turn-mode="b">Black</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="lines-card">
+          <div class="section-label">Top 3 Moves</div>
+          <div id="game-over-notice" class="game-over-notice hidden"></div>
+          <ul id="lines-list" class="lines-list"></ul>
+        </section>
+      </main>
+    </div>
+
+    <script src="lib/fen_builder.js"></script>
+    <script src="lib/eval_format.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

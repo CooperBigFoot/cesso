@@ -8,6 +8,11 @@ import sys
 import time
 from pathlib import Path
 
+from cesso.analysis.server import (
+    DEFAULT_ANALYSIS_HOST,
+    DEFAULT_ANALYSIS_PORT,
+    AnalysisServer,
+)
 from cesso.cloud.benchmark import run_cloud_benchmark
 from cesso.cloud.hetzner import HetznerClient
 from cesso.cloud.ledger import BudgetLedger
@@ -166,6 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     p_viewer.add_argument("--port", type=int, default=8765)
     p_viewer.add_argument("--benchmarks-dir", default=".cesso/benchmarks")
 
+    p_analyze = sub.add_parser("analyze", help="Serve the local Vanguard (vanguard-v2) Chrome analysis bridge")
+    p_analyze.add_argument("--host", default=DEFAULT_ANALYSIS_HOST)
+    p_analyze.add_argument("--port", type=int, default=DEFAULT_ANALYSIS_PORT)
+    p_analyze.add_argument("--threads", type=int, default=2)
+    p_analyze.add_argument("--hash", type=int, default=128)
+
     args = parser.parse_args(argv)
 
     if args.command == "uci":
@@ -266,6 +277,23 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
         )
         print(f"Cesso viewer listening at http://{args.host}:{server.port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            server.shutdown()
+        return 0
+
+    if args.command == "analyze":
+        server = AnalysisServer(
+            host=args.host,
+            port=args.port,
+            hash_mb=args.hash,
+            threads=args.threads,
+        )
+        print(
+            f"Vanguard (vanguard-v2) analysis bridge listening at http://{args.host}:{server.port}",
+            flush=True,
+        )
         try:
             server.serve_forever()
         except KeyboardInterrupt:
