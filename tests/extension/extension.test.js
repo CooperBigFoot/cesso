@@ -179,3 +179,45 @@ test("manifest.json is valid MV3 and references existing extension files", () =>
   }
 });
 
+test("chesscom_adapter detectChessComLiveSignals fails safe on ambiguous pages", () => {
+  const { detectChessComLiveSignals } = require(path.join(EXT_LIB, "chesscom_adapter.js"));
+
+  function makeMockDoc(matchesMap, buttons = [], resultNodes = []) {
+    return {
+      querySelector(sel) {
+        return matchesMap[sel] || null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes("button")) return buttons;
+        if (sel.includes("result-row")) return resultNodes;
+        return [];
+      },
+    };
+  }
+
+  const ambiguousDaily = detectChessComLiveSignals(makeMockDoc({}));
+  assert.equal(ambiguousDaily.isFinishedConfirmed, false);
+
+  const activeClock = detectChessComLiveSignals(
+    makeMockDoc({ ".clock-player-turn": {}, ".game-over-header-component": {} })
+  );
+  assert.equal(activeClock.hasActiveClock, true);
+  assert.equal(activeClock.isFinishedConfirmed, false);
+
+  const resignActive = detectChessComLiveSignals(
+    makeMockDoc({ ".game-over-header-component": {} }, [
+      { disabled: false, textContent: "Resign", getAttribute: () => "" },
+    ])
+  );
+  assert.equal(resignActive.hasActiveControls, true);
+  assert.equal(resignActive.isFinishedConfirmed, false);
+
+  const finishedReview = detectChessComLiveSignals(
+    makeMockDoc({ ".game-review-buttons-component": {} }, [], [{ textContent: "1-0 White won" }])
+  );
+  assert.equal(finishedReview.hasActiveClock, false);
+  assert.equal(finishedReview.hasActiveControls, false);
+  assert.equal(finishedReview.isFinishedConfirmed, true);
+});
+
+

@@ -66,17 +66,16 @@
     const finishedSelectors = [
       ".game-over-modal-content",
       ".game-over-header-component",
+      ".game-over-header-title",
       ".game-result-component",
       ".result-row",
       ".game-review-buttons-component",
       "[data-cy='game-over-modal']",
-      "[class*='game-over-header']",
-      "[class*='game-review']",
     ];
     const hasFinishedElement = finishedSelectors.some((sel) => Boolean(doc.querySelector(sel)));
 
     const moveListResult = Array.from(
-      doc.querySelectorAll(".result-row, .move-list-result, .game-over-message, [class*='result']")
+      doc.querySelectorAll(".result-row, .move-list-result, .game-over-message, .game-over-header-component")
     ).some((el) => /(1-0|0-1|1\/2-1\/2|won|drawn|checkmate|stalemate|resignation|timeout)/i.test(el.textContent || ""));
 
     return {

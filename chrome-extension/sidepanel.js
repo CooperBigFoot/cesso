@@ -62,8 +62,10 @@
     }
   }
 
-  function clearBoardArrow() {
-    lastBestUci = null;
+  function clearBoardArrow(resetBest) {
+    if (resetBest) {
+      lastBestUci = null;
+    }
     if (typeof activeTabId === "number") {
       chrome.runtime.sendMessage({ type: "CLEAR_ARROW", tabId: activeTabId }).catch(() => {});
     }
@@ -78,7 +80,7 @@
       boardState.status !== "active" ||
       typeof activeTabId !== "number"
     ) {
-      clearBoardArrow();
+      clearBoardArrow(false);
       return;
     }
     chrome.runtime
@@ -125,7 +127,7 @@
       els.gameOverNotice.textContent = reason;
       els.gameOverNotice.classList.remove("hidden");
       els.linesList.innerHTML = "";
-      clearBoardArrow();
+      clearBoardArrow(true);
       return;
     }
 
@@ -203,6 +205,7 @@
     const controller = new AbortController();
     activeController = controller;
     lastAnalyzedFen = fen;
+    clearBoardArrow(true);
     els.evalStage.textContent = "searching";
 
     try {
@@ -223,6 +226,9 @@
   }
 
   function applyBoardState(tabId, payload) {
+    if (activeTabId !== null && activeTabId !== tabId) {
+      clearBoardArrow(true);
+    }
     activeTabId = tabId;
     boardState = payload;
     updateTurnDisplay();
@@ -238,7 +244,7 @@
         (payload && payload.reason) ||
         "Open a Chess.com analysis/review or Lichess analysis/study page.";
       els.analysisMain.classList.add("hidden");
-      clearBoardArrow();
+      clearBoardArrow(true);
       return;
     }
 
@@ -259,7 +265,7 @@
     if (showArrow && lastBestUci) {
       syncBoardArrow(lastBestUci);
     } else {
-      clearBoardArrow();
+      clearBoardArrow(false);
     }
   });
 
@@ -308,9 +314,13 @@
   });
 
   checkHealth();
-  window.setInterval(() => {
+  window.setInterval(async () => {
     if (!serverOnline) {
-      checkHealth();
+      const ok = await checkHealth();
+      const effectiveFen = getEffectiveFen();
+      if (ok && effectiveFen) {
+        runTwoStageAnalysis(effectiveFen);
+      }
     }
   }, 5000);
 

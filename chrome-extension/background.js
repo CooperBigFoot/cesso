@@ -50,8 +50,8 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   requestTabSnapshot(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url || changeInfo.status === "complete") {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (tab && tab.active && (changeInfo.url || changeInfo.status === "complete")) {
     requestTabSnapshot(tabId);
   }
 });
@@ -62,11 +62,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "BOARD_STATE" && sender.tab && typeof sender.tab.id === "number") {
     const tabId = sender.tab.id;
     tabStates.set(tabId, message.payload);
-    notifySidePanel({
-      type: "BOARD_STATE_UPDATE",
-      tabId,
-      payload: message.payload,
-    });
+    if (sender.tab.active) {
+      notifySidePanel({
+        type: "BOARD_STATE_UPDATE",
+        tabId,
+        payload: message.payload,
+      });
+    }
     return false;
   }
 

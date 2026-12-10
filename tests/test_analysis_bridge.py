@@ -216,16 +216,16 @@ def test_analysis_server_cancels_stale_request_when_newer_arrives() -> None:
         def _send_first() -> None:
             req = urllib.request.Request(
                 f"{base}/api/analyze",
-                data=json.dumps({"fen": chess.STARTING_FEN, "movetime_ms": 3000, "multipv": 3}).encode("utf-8"),
+                data=json.dumps({"fen": chess.STARTING_FEN, "movetime_ms": 5000, "multipv": 3}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 first_result["body"] = json.loads(resp.read().decode("utf-8"))
 
         thread = threading.Thread(target=_send_first)
         thread.start()
-        time.sleep(0.08)
+        time.sleep(0.12)
 
         second_req = urllib.request.Request(
             f"{base}/api/analyze",
@@ -246,7 +246,7 @@ def test_analysis_server_cancels_stale_request_when_newer_arrives() -> None:
         elapsed = time.perf_counter() - t0
         thread.join(timeout=3)
 
-        assert elapsed < 2.0
+        assert elapsed < 1.0
         assert second_body["cancelled"] is False
         assert second_body["lines"][0]["uci"] == "e1e8"
         assert isinstance(first_result.get("body"), dict)

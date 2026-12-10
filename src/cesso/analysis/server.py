@@ -41,6 +41,7 @@ class AnalysisServer:
             self._generation += 1
             if self._active_stop is not None:
                 self._active_stop.set()
+                self.analyzer.request_stop()
             stop_event = threading.Event()
             self._active_stop = stop_event
             return self._generation, stop_event
@@ -171,5 +172,6 @@ class AnalysisServer:
         with self._cancel_lock:
             if self._active_stop is not None:
                 self._active_stop.set()
+            self.analyzer.request_stop()
         self._httpd.shutdown()
         self._httpd.server_close()

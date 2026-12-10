@@ -83,6 +83,10 @@ class VanguardAnalyzer:
         self.profile = VANGUARD_PROFILE
         self._engine = Engine(hash_mb=self.hash_mb, threads=self.threads, profile=VANGUARD_PROFILE)
 
+    def request_stop(self) -> None:
+        """Interrupt any in-progress Cython search immediately."""
+        self._engine.request_stop()
+
     def _is_stopped(self, stop_event: threading.Event | None) -> bool:
         return stop_event is not None and stop_event.is_set()
 
