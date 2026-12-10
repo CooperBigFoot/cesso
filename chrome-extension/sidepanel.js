@@ -228,6 +228,7 @@
   function applyBoardState(tabId, payload) {
     if (activeTabId !== null && activeTabId !== tabId) {
       clearBoardArrow(true);
+      lastAnalyzedFen = null;
     }
     activeTabId = tabId;
     boardState = payload;
