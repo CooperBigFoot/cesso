@@ -56,6 +56,16 @@ uv run --no-sync python -m cesso viewer --port 8765
 # Open http://127.0.0.1:8765 in your browser
 ```
 
+## Vanguard Chrome Analysis Side Panel
+
+Analyze finished Chess.com game reviews (`/game/*` once finished), Chess.com `/analysis` / `/a/*` / `/classroom`, and Lichess `/analysis` / `/study/*` in Chrome using local `vanguard-v2` (paused automatically during active live games):
+
+```bash
+uv run --no-sync python -m cesso analyze --port 8766
+```
+
+Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `chrome-extension/`. Click the extension icon on a supported page to open the right-hand Side Panel.
+
 ## Live Lichess Operation
 
 Provide `LICHESS_BOT_TOKEN` in your environment or a gitignored `.env` file, then:

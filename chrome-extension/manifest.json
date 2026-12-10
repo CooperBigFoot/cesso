@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Vanguard Chess Analysis",
+  "version": "0.1.0",
+  "description": "Real-time Chess.com review and Lichess analysis side panel powered by local Vanguard (vanguard-v2).",
+  "permissions": ["sidePanel", "tabs", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://www.chess.com/*",
+    "https://lichess.org/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open Vanguard Analysis Side Panel"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/*",
+        "https://lichess.org/*"
+      ],
+      "js": [
+        "lib/page_guard.js",
+        "lib/fen_builder.js",
+        "lib/arrow_geometry.js",
+        "lib/chesscom_adapter.js",
+        "lib/lichess_adapter.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
