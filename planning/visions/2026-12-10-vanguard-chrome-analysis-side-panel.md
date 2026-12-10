@@ -40,7 +40,7 @@ Because Vanguard is a compiled Python/Cython engine (`cesso`), the extension con
 ## Repository Facts and Constraints
 
 - **Vanguard purity (`CLAUDE.md` Hard Constraint #1):** `cesso` must remain 100% hardcoded and rule-based. Never import `catfish` or any ML/NNUE dependency from `cesso` or `pyproject.toml`.
-- **Profile definition:** `vanguard-v2` is defined in `src/cesso/engine/profiles.py` (`king_hunt=160`, `castling_disruption=150`, `complexity=100`, `space_squeeze=100`, `contempt=25`, `modern_search=1`, `correction_history=1`, `adaptive_time=1`, `trap_margin=18`, `anti_simplify=10`) and is aliased as `default`.
+- **Profile definition:** `vanguard-v2` is defined in `src/cesso/engine/profiles.py` (`king_hunt=160`, `imbalance_chaos=35`, `castling_disruption=150`, `complexity=100`, `space_squeeze=100`, `contempt=25`, `modern_search=1`, `correction_history=1`, `adaptive_time=1`, `trap_margin=18`, `anti_simplify=10`) and is aliased as `default`.
 - **Engine search API & MultiPV performance:** `cesso.engine.search.Engine` (`src/cesso/engine/search.pyx`) exposes `search_fen(...)` with zero opening book, but does not implement native MultiPV in Cython. Local benchmarking confirmed that Vanguard screens 31 legal child moves at depth 5 in ~16 ms, making a Python-level two-stage Top-3 wrapper (deep primary root search + fast child screening + deeper runner-up searches) fast and practical without modifying Cython search internals unless needed.
 - **Existing local HTTP pattern:** `src/cesso/viewer/server.py` already implements a stdlib `ThreadingHTTPServer` in `cesso`, and `src/cesso/cli.py` hosts `cesso` CLI subcommands.
 
@@ -49,7 +49,7 @@ Because Vanguard is a compiled Python/Cython engine (`cesso`), the extension con
 - **Local bridge & API tests:**
   - `GET /api/health` returns `200 OK` with CORS headers and confirms `vanguard-v2` availability.
   - `POST /api/analyze` accepts a FEN and returns `200 OK` with White-perspective evaluation, depth, and up to 3 distinct legal moves with valid SAN and UCI PVs.
-  - Forced mate-in-1 is ranked `#1` with `mate_in == 1`; positions with `< 3` legal moves or game-over states return cleanly without errors; invalid FENs return `400`.
+  - Forced mate-in-1 is ranked `#1` with White-perspective `mate_in == 1` (and `-1` for a Black-to-move mate-in-1); positions with `< 3` legal moves or game-over states return cleanly without errors; invalid FENs return `400`.
   - Existing `cesso` unit tests and `ruff check src tests` pass, with zero `catfish` imports from `cesso`.
 - **Chrome extension behavior:**
   - Loading the unpacked extension in Chrome and opening a completed `https://www.chess.com/game/<id>` or `/analysis` page (or Lichess `/analysis` / `/study/*`) displays the Side Panel on the right, updates automatically as moves are navigated, shows `vanguard-v2`'s eval and Top 3 moves, and renders the #1 move arrow accurately on both normal and flipped boards.
